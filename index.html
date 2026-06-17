@@ -2,135 +2,99 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
 <title>The UI Is Lying — Troll Platformer</title>
 <style>
-  :root {
-    --bg-page: #0e0e10;
-    --bg-canvas: #f5f5f0;
-    --solid: #1b1b1b;
-  }
   * { box-sizing: border-box; }
   html, body {
-    margin: 0;
-    padding: 0;
-    height: 100%;
-    background: var(--bg-page);
-    color: #ccc;
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    overflow: hidden; background: #0b0a16;
     font-family: "Courier New", monospace;
   }
-  .app {
-    min-height: 100%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 12px;
-    padding: 16px;
-  }
-  .toolbar {
-    display: flex;
-    align-items: center;
-    gap: 18px;
-    width: 960px;
-    max-width: 100%;
-    font-size: 13px;
-  }
-  .toolbar h1 {
-    font-size: 15px;
-    margin: 0;
-    letter-spacing: 1px;
-    color: #f4c20d;
-    flex: 1;
-  }
-  .toolbar label { cursor: pointer; user-select: none; }
-  .toolbar button {
-    font-family: inherit;
-    font-size: 13px;
-    padding: 6px 14px;
-    background: #1b1b1b;
-    color: #f5f5f0;
-    border: 1px solid #444;
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  .toolbar button:hover { background: #2a2a2a; }
-  /* Canvas: CSS size MUST equal the width/height attributes (no scaling),
-     so the mouse->canvas mapping ratio stays at 1. */
-  canvas {
-    width: 960px;
-    height: 540px;
-    background: var(--bg-canvas);
-    border: 2px solid #000;
-    display: block;
-    /* Prevent accidental text selection / highlight while clicking traps. */
-    user-select: none;
-    -webkit-user-select: none;
-    touch-action: none;
-  }
-  .hint-controls {
-    width: 960px;
-    max-width: 100%;
-    font-size: 12px;
-    color: #777;
-    text-align: center;
-  }
+  /* Canvas fills the whole viewport (all levels). The game world stays 960x540
+     logically and is scaled to fit inside this surface (see resize() in JS). */
+  #game { position: fixed; inset: 0; display: block; width: 100vw; height: 100vh; touch-action: none; }
+
+  /* Floating control bar overlaid on the canvas. The overlay container lets clicks
+     pass through to the canvas, except on the interactive controls themselves. */
+  #ui { position: fixed; top: 0; left: 0; right: 0; z-index: 10; pointer-events: none;
+        display: flex; align-items: center; gap: 16px; padding: 10px 16px;
+        font-size: 13px; color: #cdd3ee; }
+  #ui .brand { flex: 1; font-weight: bold; letter-spacing: 2px;
+               color: #ffd23f; text-shadow: 0 0 12px rgba(255,210,63,0.5); }
+  #ui label, #ui button { pointer-events: auto; user-select: none; cursor: pointer; }
+  #ui button { font-family: inherit; font-size: 13px; padding: 6px 14px; color: #f5f5f5;
+               background: rgba(30,28,54,0.8); border: 1px solid #4a4a78; border-radius: 6px;
+               backdrop-filter: blur(4px); }
+  #ui button:hover { background: rgba(60,56,104,0.9); }
 </style>
 </head>
 <body>
-<div class="app">
-  <div class="toolbar">
-    <h1>THE UI IS LYING</h1>
-    <label><input type="checkbox" id="muteToggle" /> Muet</label>
-    <label><input type="checkbox" id="reduceToggle" /> Réduire les effets</label>
-    <button id="resetBtn">Reset</button>
-  </div>
-  <canvas id="game" width="960" height="540"></canvas>
-  <div class="hint-controls">
-    Déplacement : ←/→ ou Q/D &nbsp;•&nbsp; Saut : Espace ou ↑ &nbsp;•&nbsp; Souris : clic sur les éléments d'interface
-  </div>
+<div id="ui">
+  <span class="brand">THE UI IS LYING</span>
+  <label><input type="checkbox" id="muteToggle" /> Muet</label>
+  <label><input type="checkbox" id="reduceToggle" /> Réduire les effets</label>
+  <button id="resetBtn">Reset</button>
 </div>
+<canvas id="game"></canvas>
 
 <script>
 "use strict";
 (function () {
-  /* ------------------------------------------------------------------ *
-   * Constants
-   * ------------------------------------------------------------------ */
+  /* ================================================================== *
+   * Constants — the game world is a fixed 960x540 logical space.
+   * ================================================================== */
   const VIEW_W = 960;
   const VIEW_H = 540;
 
-  // Physics (used as-is; tuned so every required jump clears a 100px gap).
-  const GRAVITY = 0.8;     // px/step^2
+  const GRAVITY = 0.8;
   const MOVE_ACCEL = 0.9;
-  const MAX_VX = 5;        // px/step
-  const FRICTION = 0.82;   // ground damping when no input
-  const JUMP_FORCE = -14;  // initial vertical velocity on jump
-  const MAX_FALL = 16;     // clamp fall speed (prevents tunneling through spikes)
-
-  const FIXED_DT = 1000 / 60; // fixed physics step (deterministic across refresh rates)
+  const MAX_VX = 5;
+  const FRICTION = 0.82;
+  const JUMP_FORCE = -14;
+  const MAX_FALL = 16;
+  const FIXED_DT = 1000 / 60;
 
   const PLAYER_SIZE = 30;
-  const GOAL_VALIDATE_DIST = 24; // proximity validation (anti-tunneling for the moving star)
-  const JUMP_BUFFER_FRAMES = 6;  // forgiving "press just before landing" window (no auto-bounce)
-  const REPLAY_BTN = { x: 960 / 2 - 90, y: 396, w: 180, h: 46 }; // WON-screen "Rejouer" hitbox
+  const GOAL_VALIDATE_DIST = 24;
+  const JUMP_BUFFER_FRAMES = 6;
+  const TAUNT_MS = 2400;            // troll text lingers, then fades
+  const CAGE_STUCK_AT = 0.98;       // N1 bar freezes here (looks crashed)
+  const CAGE_REVEAL_MS = 10000;     // ATTENDRE button appears this long after the bar gets stuck
+  const REPLAY_BTN = { x: VIEW_W / 2 - 90, y: 392, w: 180, h: 48 };
 
   const COLORS = {
-    bg: "#F5F5F0",
-    player: "#2D7DD2",
-    goal: "#F4C20D",
-    spike: "#E63946",
-    solid: "#1B1B1B",
-    fake: "#2E2E2E",
-    hud: "#888888",
-    text: "#1B1B1B"
+    player: "#3aa0ff",
+    goal: "#f4c20d",
+    spike: "#e63946",
+    hud: "#4a5483"
   };
 
   /* ------------------------------------------------------------------ *
-   * Level definitions (static geometry; dynamic state is rebuilt on load)
-   * Coordinates follow the spec. Ground baseline: y 480 -> 540.
-   * Entity flags: solid (blocks), lethal (kills), visible (drawn).
+   * Player sprites — "Ninja Frog" (individual 32x32 frames).
+   * idle: 11 frames, walk(run): 10 frames, jump/fall: 1 frame each.
+   * The character faces RIGHT by default → flip horizontally when going left.
+   * These are display-only; the physics hitbox stays PLAYER_SIZE (30x30).
    * ------------------------------------------------------------------ */
+  const SPRITE_BASE = "player/Ninja Frog/";
+  function pad3(n) { return ("000" + n).slice(-3); }
+  function loadFrame(name) { const im = new Image(); im.src = encodeURI(SPRITE_BASE + name); return im; }
+  const SPRITES = {
+    idle: { frames: [], fps: 12 },
+    walk: { frames: [], fps: 18 },
+    jump: { frames: [loadFrame("Jump (32x32).png")], fps: 1 },
+    fall: { frames: [loadFrame("Fall (32x32).png")], fps: 1 }
+  };
+  for (let i = 1; i <= 11; i++) SPRITES.idle.frames.push(loadFrame("idle_" + pad3(i) + ".png"));
+  for (let i = 1; i <= 10; i++) SPRITES.walk.frames.push(loadFrame("walk_" + pad3(i) + ".png"));
+  let facing = 1; // 1 right, -1 left
+  // Sprite draw box relative to the 30x30 hitbox (tweakable; centered, feet roughly on the ground).
+  const SPR_W = 42, SPR_H = 42, SPR_DX = -6, SPR_DY = -10;
+
+  /* ================================================================== *
+   * Level definitions (geometry in logical world units; ground y 480-540)
+   * Entity flags: solid (blocks), lethal (kills), visible (drawn).
+   * ================================================================== */
   const LEVEL_DEFS = [
     {
       name: "Le Faux Chargement",
@@ -138,10 +102,26 @@
       goal: { x: 895, y: 450, w: 30, h: 30 },
       platforms: [{ x: 0, y: 480, w: 960, h: 60, solid: true }],
       spikes: [],
-      decorations: [{ type: "loading", x: 380, y: 250, w: 230, h: 230 }],
-      ui: [{ type: "button", x: 405, y: 360, w: 180, h: 46, label: "PASSER LE CHARGEMENT", lethalClick: true, lethalTop: true }],
-      idleHint: "Avance… ne fais pas confiance à l'écran.",
-      taunt: "Tu as cru au bouton ? 😏"
+      decorations: [],
+      ui: [],
+      special: {
+        cage: {
+          x: 340, y: 250, w: 260,        // visible cage; sits on the ground (bottom at y=480)
+          entryX: 410,                    // player center crossing this slams the gate shut
+          fillRate: 1 / 5000,             // bar progress per ms — climbs to 98% in ~5s then freezes
+          bar: { x: 372, y: 308, w: 196, h: 22 },
+          btnWait: { x: 372, y: 352, w: 98, h: 40 },    // correct: silently unlocks the exit
+          btnSkip: { x: 476, y: 352, w: 98, h: 40 }     // trap: instant death
+        }
+      },
+      hint: "La patience récompense… 🐢",
+      hintThreshold: 3,
+      taunt: "Tu as voulu sauter le chargement ? 💀",
+      narrator: {
+        wait: { text: "Sérieux ? Tu cliques « ATTENDRE »… et tu attends vraiment ? 🙄", delay: 1500, dur: 5000 },
+        idle: { text: "Toujours planté là ? Le sol ne bougera pas, tu sais. 😏", delay: 0, dur: 6000 },
+        death: { text: "« PASSER ». Audacieux. Stupide, mais audacieux. 💀", delay: 250, dur: 5500 }
+      }
     },
     {
       name: "Le Panneau Menteur",
@@ -210,313 +190,281 @@
     }
   ];
 
-  // Normalize every entity to carry the explicit {type, solid, lethal, visible} flags
-  // from the spec's entity model. Defaults match the engine's falsy semantics, so behavior
-  // is unchanged — this only makes the data contract explicit and self-documenting.
+  // Make the {type, solid, lethal, visible} flags explicit on every entity (spec model).
   (function normalizeEntities() {
     for (const def of LEVEL_DEFS) {
-      (def.platforms || []).forEach(function (e) {
-        e.type = e.type || "platform"; e.solid = e.solid !== false; e.lethal = !!e.lethal; e.visible = e.visible !== false;
-      });
-      (def.spikes || []).forEach(function (e) {
-        e.type = e.type || "spike"; e.solid = !!e.solid; e.lethal = e.lethal !== false; e.visible = e.visible !== false;
-      });
-      (def.decorations || []).forEach(function (e) {
-        e.solid = !!e.solid; e.lethal = !!e.lethal; e.visible = e.visible !== false;
-      });
-      (def.ui || []).forEach(function (e) {
-        e.type = e.type || "ui"; e.solid = !!e.solid; e.lethal = !!e.lethal; e.visible = e.visible !== false;
-      });
+      (def.platforms || []).forEach(function (e) { e.type = e.type || "platform"; e.solid = e.solid !== false; e.lethal = !!e.lethal; e.visible = e.visible !== false; });
+      (def.spikes || []).forEach(function (e) { e.type = e.type || "spike"; e.solid = !!e.solid; e.lethal = e.lethal !== false; e.visible = e.visible !== false; });
+      (def.decorations || []).forEach(function (e) { e.solid = !!e.solid; e.lethal = !!e.lethal; e.visible = e.visible !== false; });
+      (def.ui || []).forEach(function (e) { e.type = e.type || "ui"; e.solid = !!e.solid; e.lethal = !!e.lethal; e.visible = e.visible !== false; });
     }
   })();
 
-  /* ------------------------------------------------------------------ *
+  /* ================================================================== *
    * Runtime state
-   * ------------------------------------------------------------------ */
+   * ================================================================== */
   const canvas = document.getElementById("game");
   const ctx = canvas.getContext("2d");
+
+  let viewScale = 1, viewOffsetX = 0, viewOffsetY = 0; // world->screen fit transform
 
   let state = "PLAYING"; // PLAYING | WON
   let currentLevel = 0;
   let deaths = 0;
-  let attempts = 0; // failures on the current level (reset when entering a level)
+  let attempts = 0;
 
-  let level = null;   // runtime view of the active level definition
+  let level = null;
   let player = null;
   let starVx = 0;
   let popupOpen = false;
   let inputLocked = false;
-  let prevJump = false; // previous-frame jump key state, for rising-edge detection
-  let jumpBuffer = 0;   // frames remaining in which a buffered jump press can fire
+  let prevJump = false;
+  let jumpBuffer = 0;
 
   let particles = [];
   let flashTimer = 0, flashDur = 1, flashColor = COLORS.spike;
   let shakeTimer = 0;
   let tauntTimer = 0, tauntText = "";
-  let idleTimer = 0; // ms since the player last pressed a movement key (N1 tutorial)
+  let idleTimer = 0;
+  // Two message channels, both with a typewriter reveal: the troll NARRATOR (character + bubble)
+  // and the white GROUND text (neutral game voice, near the floor).
+  function makeTyper() { return { full: "", chars: 0, charTimer: 0, typeMs: 30, life: 0, dur: 0, delay: 0, qText: "", qDur: 0 }; }
+  const narrator = makeTyper();
+  const ground = makeTyper();
 
   const keys = Object.create(null);
   let muted = false;
   let reduceEffects = false;
 
-  /* ------------------------------------------------------------------ *
+  /* ================================================================== *
    * Geometry helpers
-   * ------------------------------------------------------------------ */
-  function aabb(a, b) {
-    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
-  }
-  function pointIn(px, py, r) {
-    return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
-  }
-  function clamp(v, lo, hi) {
-    return v < lo ? lo : v > hi ? hi : v;
-  }
+   * ================================================================== */
+  function aabb(a, b) { return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+  function pointIn(px, py, r) { return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h; }
+  function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
   function centerDist(a, b) {
     const dx = (a.x + a.w / 2) - (b.x + b.w / 2);
     const dy = (a.y + a.h / 2) - (b.y + b.h / 2);
     return Math.sqrt(dx * dx + dy * dy);
   }
+  function roundRectPath(x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+  function now() { return performance.now(); }
 
-  /* ------------------------------------------------------------------ *
-   * Audio (WebAudio, no external assets). Created lazily on first gesture.
-   * ------------------------------------------------------------------ */
+  /* ================================================================== *
+   * Viewport / scaling — fit the 960x540 world into the full screen.
+   * ================================================================== */
+  function resize() {
+    canvas.width = Math.max(1, Math.floor(window.innerWidth));
+    canvas.height = Math.max(1, Math.floor(window.innerHeight));
+    viewScale = Math.min(canvas.width / VIEW_W, canvas.height / VIEW_H);
+    viewOffsetX = (canvas.width - VIEW_W * viewScale) / 2;
+    viewOffsetY = (canvas.height - VIEW_H * viewScale) / 2;
+  }
+  function toWorld(clientX, clientY) {
+    const r = canvas.getBoundingClientRect();
+    const cx = (clientX - r.left) * (canvas.width / r.width);
+    const cy = (clientY - r.top) * (canvas.height / r.height);
+    return { x: (cx - viewOffsetX) / viewScale, y: (cy - viewOffsetY) / viewScale };
+  }
+
+  /* ================================================================== *
+   * Audio (WebAudio, no assets, created on first gesture)
+   * ================================================================== */
   let actx = null;
   function ensureAudio() {
-    if (!actx) {
-      try {
-        actx = new (window.AudioContext || window.webkitAudioContext)();
-      } catch (e) {
-        actx = null;
-      }
-    }
-    if (actx && actx.state === "suspended") {
-      actx.resume();
-    }
+    if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { actx = null; } }
+    if (actx && actx.state === "suspended") actx.resume();
     return actx;
   }
   function beep(freq, durMs, type, vol) {
     if (muted) return;
-    const a = ensureAudio();
-    if (!a) return;
-    const osc = a.createOscillator();
-    const gain = a.createGain();
-    osc.type = type || "square";
-    osc.frequency.value = freq;
+    const a = ensureAudio(); if (!a) return;
+    const osc = a.createOscillator(), gain = a.createGain();
+    osc.type = type || "square"; osc.frequency.value = freq;
     const v = vol == null ? 0.07 : vol;
-    osc.connect(gain);
-    gain.connect(a.destination);
+    osc.connect(gain); gain.connect(a.destination);
     const t = a.currentTime;
     gain.gain.setValueAtTime(v, t);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + durMs / 1000);
-    osc.start(t);
-    osc.stop(t + durMs / 1000);
+    osc.start(t); osc.stop(t + durMs / 1000);
   }
-  function soundDeath() {
-    beep(160, 90, "square");
-    setTimeout(function () { beep(90, 150, "square"); }, 55);
-  }
-  function soundLevelClear() {
-    beep(520, 70, "square");
-    setTimeout(function () { beep(720, 120, "square"); }, 75);
-  }
-  function soundVictory() {
-    [523, 659, 784, 1046].forEach(function (f, i) {
-      setTimeout(function () { beep(f, 170, "triangle", 0.06); }, i * 120);
-    });
-  }
+  function soundDeath() { beep(160, 90, "square"); setTimeout(function () { beep(90, 150, "square"); }, 55); }
+  function soundClick() { beep(440, 50, "square", 0.05); }
+  function soundLevelClear() { beep(520, 70, "square"); setTimeout(function () { beep(720, 120, "square"); }, 75); }
+  function soundVictory() { [523, 659, 784, 1046].forEach(function (f, i) { setTimeout(function () { beep(f, 170, "triangle", 0.06); }, i * 120); }); }
 
-  /* ------------------------------------------------------------------ *
+  /* ================================================================== *
    * Effects
-   * ------------------------------------------------------------------ */
+   * ================================================================== */
   function spawnParticles(cx, cy) {
     if (reduceEffects) return;
-    for (let i = 0; i < 16; i++) {
-      const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.4;
-      const spd = 2 + Math.random() * 4;
-      particles.push({
-        x: cx, y: cy,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 2,
-        life: 420, maxLife: 420
-      });
+    for (let i = 0; i < 18; i++) {
+      const ang = (Math.PI * 2 * i) / 18 + Math.random() * 0.4;
+      const spd = 2 + Math.random() * 4.5;
+      particles.push({ x: cx, y: cy, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 2, life: 460, maxLife: 460 });
     }
   }
-  function triggerFlash(color, durMs) {
-    if (reduceEffects) return;
-    flashColor = color;
-    flashDur = durMs;
-    flashTimer = durMs;
-  }
-  function triggerShake(durMs) {
-    if (reduceEffects) return;
-    shakeTimer = durMs;
-  }
-  function showTaunt(text) {
-    tauntText = text;
-    tauntTimer = 1400;
-  }
+  function triggerFlash(color, durMs) { if (reduceEffects) return; flashColor = color; flashDur = durMs; flashTimer = durMs; }
+  function triggerShake(durMs) { if (reduceEffects) return; shakeTimer = durMs; }
+  function showTaunt(text) { tauntText = text; tauntTimer = TAUNT_MS; }
 
-  /* ------------------------------------------------------------------ *
+  // --- Typed message channels ---
+  function typerSay(o, text, delayMs, durMs, typeMs) {
+    o.typeMs = typeMs || 30;
+    if ((delayMs || 0) <= 0) { o.full = text; o.chars = 0; o.charTimer = 0; o.life = durMs; o.dur = durMs; o.qText = ""; o.delay = 0; }
+    else { o.qText = text; o.qDur = durMs; o.delay = delayMs; }
+  }
+  function typerStep(o, dt) {
+    if (o.delay > 0) {
+      o.delay -= dt;
+      if (o.delay <= 0 && o.qText) { o.full = o.qText; o.chars = 0; o.charTimer = 0; o.life = o.qDur; o.dur = o.qDur; o.qText = ""; }
+    }
+    if (o.life > 0) {
+      if (o.chars < o.full.length) { o.charTimer += dt; while (o.charTimer >= o.typeMs && o.chars < o.full.length) { o.chars++; o.charTimer -= o.typeMs; } }
+      o.life = Math.max(0, o.life - dt);
+    }
+  }
+  function typerClear(o) { o.full = ""; o.chars = 0; o.life = 0; o.delay = 0; o.qText = ""; }
+  function narrate(text, delayMs, durMs) { typerSay(narrator, text, delayMs, durMs || 4800, 28); }
+  function narrateEvent(key) { const c = level && level.def && level.def.narrator && level.def.narrator[key]; if (c) narrate(c.text, c.delay, c.dur); }
+  function sayGround(text, delayMs, durMs) { typerSay(ground, text, delayMs, durMs || 5000, 30); }
+  function stepMessages(dt) { typerStep(narrator, dt); typerStep(ground, dt); }
+  function clearMessages() { typerClear(narrator); typerClear(ground); }
+
+  /* ================================================================== *
    * Level lifecycle
-   * ------------------------------------------------------------------ */
-  function enterLevel(index) {
-    currentLevel = clamp(index, 0, LEVEL_DEFS.length - 1);
-    attempts = 0;
-    loadLevel();
-  }
+   * ================================================================== */
+  function enterLevel(index) { currentLevel = clamp(index, 0, LEVEL_DEFS.length - 1); attempts = 0; loadLevel(); }
 
-  // Rebuild all dynamic state for the current level (called on enter AND on death).
   function loadLevel() {
     const def = LEVEL_DEFS[currentLevel];
     level = {
-      def: def,
-      name: def.name,
-      platforms: def.platforms,
-      spikes: def.spikes || [],
-      decorations: def.decorations || [],
-      ui: def.ui || [],
+      def: def, name: def.name,
+      platforms: def.platforms, spikes: def.spikes || [], decorations: def.decorations || [], ui: def.ui || [],
       goal: { x: def.goal.x, y: def.goal.y, w: def.goal.w, h: def.goal.h, star: !!def.goal.star },
       special: def.special || {},
-      hint: def.hint || null,
-      idleHint: def.idleHint || null,
-      hintThreshold: def.hintThreshold || 3,
+      hint: def.hint || null, idleHint: def.idleHint || null, hintThreshold: def.hintThreshold || 3,
       taunt: def.taunt || "Raté !"
     };
+    // N1 cage: build the dynamic collision walls (gate slams on entry, exit unlocks silently).
+    level.platforms = def.platforms;
+    level.cageWalls = null;
+    level.cageEntered = false; level.cageUnlocked = false; level.loadProgress = 0;
+    level.stuckTimer = 0; level.waitVisible = false; level.waitIdleShown = false;
+    if (level.special.cage) {
+      const cg = level.special.cage, top = cg.y + 18, gateH = 480 - top;
+      const ceiling = { x: cg.x, y: cg.y, w: cg.w, h: 18, solid: true, lethal: false, visible: false, type: "cage" };
+      const leftGate = { x: cg.x, y: top, w: 16, h: gateH, solid: false, lethal: false, visible: false, type: "cage" };
+      const rightGate = { x: cg.x + cg.w - 16, y: top, w: 16, h: gateH, solid: true, lethal: false, visible: false, type: "cage" };
+      level.cageWalls = { ceiling: ceiling, leftGate: leftGate, rightGate: rightGate };
+      level.platforms = def.platforms.concat([ceiling, leftGate, rightGate]);
+    }
     player = { x: def.spawn.x, y: def.spawn.y, w: PLAYER_SIZE, h: PLAYER_SIZE, vx: 0, vy: 0, onGround: false };
     starVx = 0;
     popupOpen = !!level.special.popup;
     inputLocked = popupOpen;
     particles = [];
-    idleTimer = 0;
-    prevJump = false;
-    jumpBuffer = 0;
+    idleTimer = 0; prevJump = false; jumpBuffer = 0;
   }
 
   function die() {
-    deaths++;
-    attempts++;
+    deaths++; attempts++;
     spawnParticles(player.x + player.w / 2, player.y + player.h / 2);
-    triggerFlash(COLORS.spike, 120);
-    triggerShake(180);
-    soundDeath();
+    triggerFlash(COLORS.spike, 120); triggerShake(180); soundDeath();
     showTaunt(level.taunt);
-    loadLevel(); // keeps `attempts`, resets all level dynamic state
+    loadLevel();
+    narrateEvent("death");
   }
 
   function completeLevel() {
-    triggerFlash("#7CFC00", 90);
-    soundLevelClear();
-    if (currentLevel >= LEVEL_DEFS.length - 1) {
-      state = "WON";
-      soundVictory();
-    } else {
-      enterLevel(currentLevel + 1);
-    }
+    triggerFlash("#7CFC00", 90); soundLevelClear();
+    if (currentLevel >= LEVEL_DEFS.length - 1) { state = "WON"; soundVictory(); }
+    else enterLevel(currentLevel + 1);
   }
 
   function restartGame() {
-    deaths = 0;
-    state = "PLAYING";
-    // Clear any residual effect timers so a flash/shake from before the reset
-    // (e.g. the green flash queued right before the WON screen) doesn't bleed onto level 1.
-    flashTimer = 0;
-    shakeTimer = 0;
-    tauntTimer = 0;
-    particles = [];
+    deaths = 0; state = "PLAYING";
+    flashTimer = 0; shakeTimer = 0; tauntTimer = 0; particles = [];
+    clearMessages();
     enterLevel(0);
   }
 
-  /* ------------------------------------------------------------------ *
+  /* ================================================================== *
    * Input
-   * ------------------------------------------------------------------ */
+   * ================================================================== */
   const LEFT_KEYS = ["ArrowLeft", "KeyA", "KeyQ"];
   const RIGHT_KEYS = ["ArrowRight", "KeyD"];
   const JUMP_KEYS = ["Space", "ArrowUp", "KeyW", "KeyZ"];
   const PREVENT_KEYS = ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+  function anyKey(list) { for (let i = 0; i < list.length; i++) if (keys[list[i]]) return true; return false; }
 
-  function anyKey(list) {
-    for (let i = 0; i < list.length; i++) {
-      if (keys[list[i]]) return true;
-    }
-    return false;
-  }
-
-  // Keyboard listeners on window: independent of DOM focus.
   window.addEventListener("keydown", function (e) {
     if (PREVENT_KEYS.indexOf(e.code) !== -1) e.preventDefault();
     ensureAudio();
-    if (state === "WON" && (e.code === "Enter" || e.code === "Space")) {
-      restartGame();
-      return;
-    }
+    if (state === "WON" && (e.code === "Enter" || e.code === "Space")) { restartGame(); return; }
     keys[e.code] = true;
   });
-  window.addEventListener("keyup", function (e) {
-    keys[e.code] = false;
-  });
+  window.addEventListener("keyup", function (e) { keys[e.code] = false; });
 
-  // Mouse: only used for drawn UI hitboxes. Never mutates `keys`.
   canvas.addEventListener("click", function (e) {
-    const r = canvas.getBoundingClientRect();
-    const mx = (e.clientX - r.left) * (canvas.width / r.width);
-    const my = (e.clientY - r.top) * (canvas.height / r.height);
+    const w = toWorld(e.clientX, e.clientY);
     ensureAudio();
+    if (state === "WON") { restartGame(); return; }
 
-    if (state === "WON") {
-      restartGame();
-      return;
-    }
-    // Popup is modal: only its hitboxes respond while open.
-    if (popupOpen) {
-      const p = level.special.popup;
-      if (pointIn(mx, my, p.close)) { die(); return; }
-      if (pointIn(mx, my, p.accept)) {
-        popupOpen = false;
-        inputLocked = false;
-        beep(440, 60, "square");
+    // N1 cage buttons (active only once trapped and not yet unlocked).
+    if (level.special.cage && level.cageEntered && !level.cageUnlocked) {
+      const cg = level.special.cage;
+      if (pointIn(w.x, w.y, cg.btnSkip)) { die(); return; }                 // trap (always available)
+      if (level.waitVisible && pointIn(w.x, w.y, cg.btnWait)) {
+        level.cageUnlocked = true; idleTimer = 0;        // silent gameplay unlock (no "you're free" feedback)
+        sayGround("Il ne se passe rien. Qu'allez-vous faire ?", 400, 5500); // neutral game voice, on the floor
+        narrateEvent("wait");                            // troll narrator chimes in shortly after
         return;
       }
+    }
+    // N4 popup (modal).
+    if (popupOpen) {
+      const p = level.special.popup;
+      if (pointIn(w.x, w.y, p.close)) { die(); return; }
+      if (pointIn(w.x, w.y, p.accept)) { popupOpen = false; inputLocked = false; soundClick(); return; }
       return;
     }
-    // Trap buttons drawn in the canvas (N1).
+    // Any drawn trap buttons (generic).
     for (let i = 0; i < level.ui.length; i++) {
       const u = level.ui[i];
-      if (u.lethalClick && pointIn(mx, my, u)) { die(); return; }
+      if (u.lethalClick && pointIn(w.x, w.y, u)) { die(); return; }
     }
   });
   canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
   canvas.addEventListener("selectstart", function (e) { e.preventDefault(); });
 
-  document.getElementById("resetBtn").addEventListener("click", function () {
-    restartGame();
-  });
-  document.getElementById("muteToggle").addEventListener("change", function (e) {
-    muted = e.target.checked;
-  });
-  document.getElementById("reduceToggle").addEventListener("change", function (e) {
-    reduceEffects = e.target.checked;
-  });
+  document.getElementById("resetBtn").addEventListener("click", restartGame);
+  document.getElementById("muteToggle").addEventListener("change", function (e) { muted = e.target.checked; });
+  document.getElementById("reduceToggle").addEventListener("change", function (e) { reduceEffects = e.target.checked; });
 
-  /* ------------------------------------------------------------------ *
+  /* ================================================================== *
    * Physics & update (fixed timestep)
-   * ------------------------------------------------------------------ */
+   * ================================================================== */
   function resolveAxis(axis) {
     const solids = level.platforms;
     for (let i = 0; i < solids.length; i++) {
       const s = solids[i];
-      if (!s.solid) continue;
-      if (!aabb(player, s)) continue;
+      if (!s.solid || !aabb(player, s)) continue;
       if (axis === "x") {
-        if (player.vx > 0) player.x = s.x - player.w;
-        else if (player.vx < 0) player.x = s.x + s.w;
+        if (player.vx > 0) player.x = s.x - player.w; else if (player.vx < 0) player.x = s.x + s.w;
         player.vx = 0;
       } else {
-        if (player.vy > 0) {
-          player.y = s.y - player.h;
-          player.onGround = true;
-        } else if (player.vy < 0) {
-          player.y = s.y + s.h;
-        }
+        if (player.vy > 0) { player.y = s.y - player.h; player.onGround = true; }
+        else if (player.vy < 0) player.y = s.y + s.h;
         player.vy = 0;
       }
     }
@@ -524,106 +472,81 @@
 
   function update() {
     if (state !== "PLAYING") return;
+    stepMessages(FIXED_DT);
 
-    // --- Input -> velocity ---
-    const left = anyKey(LEFT_KEYS);
-    const right = anyKey(RIGHT_KEYS);
-    const jump = anyKey(JUMP_KEYS);
+    // N1: the visible "loading cage". Entering slams the gate shut (trapped); the bar fills slowly
+    // on its own; only clicking ATTENDRE silently unlocks the exit (no feedback, exit bars stay drawn).
+    if (level.special.cage) {
+      const cg = level.special.cage, W = level.cageWalls;
+      if (!level.cageEntered && (player.x + player.w / 2) >= cg.entryX) {
+        level.cageEntered = true;
+        W.leftGate.solid = true;            // slam shut behind the player
+        triggerShake(120); beep(110, 130, "square");
+      }
+      if (level.cageEntered) {
+        // Bar climbs then FREEZES at 98% (fake crash). 10s after it's stuck, reveal ATTENDRE.
+        level.loadProgress = Math.min(CAGE_STUCK_AT, level.loadProgress + FIXED_DT * cg.fillRate);
+        if (level.loadProgress >= CAGE_STUCK_AT) {
+          level.stuckTimer += FIXED_DT;
+          if (level.stuckTimer >= CAGE_REVEAL_MS) level.waitVisible = true;
+        }
+      }
+      W.rightGate.solid = !level.cageUnlocked; // exit solid until ATTENDRE pressed
+    }
 
-    if (!left && !right && !jump) idleTimer += FIXED_DT;
-    else idleTimer = 0;
+    const left = anyKey(LEFT_KEYS), right = anyKey(RIGHT_KEYS), jump = anyKey(JUMP_KEYS);
+    if (!left && !right && !jump) idleTimer += FIXED_DT; else idleTimer = 0;
 
-    // Rising-edge jump with a short buffer: one key press = one jump (no auto-bounce
-    // when the key is held), but a press made just before landing still registers.
+    // N1: once freed, if the player just stands there doing nothing, the narrator pokes again.
+    if (level.special.cage && level.cageUnlocked && !level.waitIdleShown && idleTimer > 7000) {
+      narrateEvent("idle"); level.waitIdleShown = true;
+    }
+
+    // Rising-edge jump with a short buffer (one press = one jump, no auto-bounce).
     const jumpEdge = jump && !prevJump;
     prevJump = jump;
-    if (jumpEdge) jumpBuffer = JUMP_BUFFER_FRAMES;
-    else if (jumpBuffer > 0) jumpBuffer--;
+    if (jumpEdge) jumpBuffer = JUMP_BUFFER_FRAMES; else if (jumpBuffer > 0) jumpBuffer--;
 
     if (!inputLocked) {
       const dir = (right ? 1 : 0) - (left ? 1 : 0);
-      if (dir !== 0) {
-        player.vx = clamp(player.vx + dir * MOVE_ACCEL, -MAX_VX, MAX_VX);
-      } else {
-        player.vx *= FRICTION;
-        if (Math.abs(player.vx) < 0.05) player.vx = 0;
-      }
-      if (jumpBuffer > 0 && player.onGround) {
-        player.vy = JUMP_FORCE;
-        player.onGround = false;
-        jumpBuffer = 0;
-      }
+      if (dir !== 0) player.vx = clamp(player.vx + dir * MOVE_ACCEL, -MAX_VX, MAX_VX);
+      else { player.vx *= FRICTION; if (Math.abs(player.vx) < 0.05) player.vx = 0; }
+      if (jumpBuffer > 0 && player.onGround) { player.vy = JUMP_FORCE; player.onGround = false; jumpBuffer = 0; }
     } else {
-      // Frozen by a modal popup: settle horizontal motion, no movement/jump.
-      jumpBuffer = 0;
-      player.vx *= FRICTION;
-      if (Math.abs(player.vx) < 0.05) player.vx = 0;
+      jumpBuffer = 0; player.vx *= FRICTION; if (Math.abs(player.vx) < 0.05) player.vx = 0;
     }
 
-    // --- Gravity ---
     player.vy = Math.min(player.vy + GRAVITY, MAX_FALL);
 
-    // --- Integrate + resolve (x then y) ---
     player.onGround = false;
-    player.x += player.vx;
-    resolveAxis("x");
-    player.y += player.vy;
-    resolveAxis("y");
-
-    // Keep the player on screen (essential for N3's "walk backwards" trick).
+    player.x += player.vx; resolveAxis("x");
+    player.y += player.vy; resolveAxis("y");
     player.x = clamp(player.x, 0, VIEW_W - player.w);
 
-    // --- Level-specific trap logic ---
-    // N1: landing on top of the trap button is lethal — but ONLY a real top landing
-    // (feet crossing the button's top edge while falling), not a lateral brush in mid-air.
+    // N1: trap button (only if a level still uses a drawn lethalTop button).
     for (let i = 0; i < level.ui.length; i++) {
       const u = level.ui[i];
-      if (u.lethalTop && aabb(player, u) && player.vy > 0 &&
-          (player.y + player.h - player.vy) <= u.y + 1) {
-        die();
-        return;
-      }
+      if (u.lethalTop && aabb(player, u) && player.vy > 0 && (player.y + player.h - player.vy) <= u.y + 1) { die(); return; }
     }
 
-    // N3: the fleeing star reacts to the player's horizontal velocity.
+    // N3: fleeing star.
     if (level.special.fleeingStar) {
       const g = level.goal;
-      const dist = centerDist(player, g); // euclidean, per spec "distance(joueur,étoile)"
-      if (dist < 150 && player.vx > 0) {
-        starVx = 7;
-        // Teasing feedback while it flees (re-armed only once the previous taunt has faded).
-        if (tauntTimer <= 0) showTaunt("Tu ne m'auras pas !");
-      } else if (player.vx < 0) {
-        starVx = -9;
-      } else {
-        starVx *= 0.8;
-      }
-      // Left bound is 0 (not 40) so the chasing star can actually reach a player
-      // pinned against the left wall; otherwise a ~40px dead zone makes N3 unwinnable.
-      g.x = clamp(g.x + starVx, 0, 900);
+      const dist = centerDist(player, g);
+      if (dist < 150 && player.vx > 0) { starVx = 7; if (tauntTimer <= 0) showTaunt("Tu ne m'auras pas !"); }
+      else if (player.vx < 0) starVx = -9;
+      else starVx *= 0.8;
+      g.x = clamp(g.x + starVx, 0, 900); // left bound 0 so it can reach a wall-pinned player
     }
 
-    // --- Lethal contact (spikes) ---
     for (let i = 0; i < level.spikes.length; i++) {
-      if (level.spikes[i].lethal && aabb(player, level.spikes[i])) {
-        die();
-        return;
-      }
+      if (level.spikes[i].lethal && aabb(player, level.spikes[i])) { die(); return; }
     }
-    // Safety net: fell out of the world.
-    if (player.y > VIEW_H + 80) {
-      die();
-      return;
-    }
+    if (player.y > VIEW_H + 80) { die(); return; }
 
-    // --- Goal validation (after positions are updated) ---
     const g = level.goal;
-    if (aabb(player, g) || centerDist(player, g) < GOAL_VALIDATE_DIST) {
-      completeLevel();
-      return;
-    }
+    if (aabb(player, g) || centerDist(player, g) < GOAL_VALIDATE_DIST) { completeLevel(); return; }
 
-    // --- Timers ---
     stepEffects(FIXED_DT);
   }
 
@@ -633,31 +556,81 @@
     if (tauntTimer > 0) tauntTimer = Math.max(0, tauntTimer - dt);
     for (let i = particles.length - 1; i >= 0; i--) {
       const p = particles[i];
-      p.x += p.vx;
-      p.y += p.vy;
-      p.vy += 0.3;
-      p.life -= dt;
+      p.x += p.vx; p.y += p.vy; p.vy += 0.3; p.life -= dt;
       if (p.life <= 0) particles.splice(i, 1);
     }
   }
 
-  /* ------------------------------------------------------------------ *
-   * Rendering
-   * ------------------------------------------------------------------ */
+  /* ================================================================== *
+   * Rendering — vibrant minimalist 3D
+   * ================================================================== */
+  function drawBackdrop() {
+    const g = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+    g.addColorStop(0, "#241544");
+    g.addColorStop(0.5, "#16284a");
+    g.addColorStop(1, "#0a1c30");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const t = reduceEffects ? 0 : now() / 1000;
+    const gx = canvas.width * (0.5 + 0.28 * Math.sin(t * 0.3));
+    const gy = canvas.height * (0.32 + 0.16 * Math.cos(t * 0.23));
+    const rg = ctx.createRadialGradient(gx, gy, 0, gx, gy, Math.max(canvas.width, canvas.height) * 0.65);
+    rg.addColorStop(0, "rgba(94,150,255,0.20)");
+    rg.addColorStop(1, "rgba(94,150,255,0)");
+    ctx.fillStyle = rg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  function drawStage() {
+    const g = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+    g.addColorStop(0, "#fbfcff");
+    g.addColorStop(1, "#e6ebf6");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    // soft floor depth band
+    const fg = ctx.createLinearGradient(0, 430, 0, 480);
+    fg.addColorStop(0, "rgba(40,50,90,0)");
+    fg.addColorStop(1, "rgba(40,50,90,0.10)");
+    ctx.fillStyle = fg; ctx.fillRect(0, 430, VIEW_W, 50);
+    // glossy frame
+    ctx.strokeStyle = "rgba(120,140,210,0.55)"; ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, VIEW_W - 4, VIEW_H - 4);
+  }
+
+  function drawBlock3D(x, y, w, h, topCol, baseCol, botCol) {
+    ctx.save();
+    ctx.shadowColor = "rgba(18,22,46,0.35)"; ctx.shadowBlur = 12; ctx.shadowOffsetY = 6;
+    ctx.fillStyle = baseCol; ctx.fillRect(x, y, w, h);
+    ctx.restore();
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, topCol); g.addColorStop(0.10, baseCol); g.addColorStop(1, botCol);
+    ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = "rgba(255,255,255,0.22)"; ctx.fillRect(x, y, w, 3);
+    ctx.fillStyle = "rgba(255,255,255,0.10)"; ctx.fillRect(x, y, 3, h);
+    ctx.fillStyle = "rgba(0,0,0,0.30)"; ctx.fillRect(x, y + h - 3, w, 3);
+    ctx.fillStyle = "rgba(0,0,0,0.16)"; ctx.fillRect(x + w - 3, y, 3, h);
+  }
+
+  function drawPlatform(p) { drawBlock3D(p.x, p.y, p.w, p.h, "#5a66a0", "#333b66", "#171c33"); }
+
   function drawSpikes(s) {
-    ctx.fillStyle = COLORS.spike;
     const count = Math.max(1, Math.floor(s.w / 20));
     const step = s.w / count;
     const baseY = s.y + s.h;
+    ctx.save();
+    ctx.shadowColor = "rgba(120,10,20,0.4)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
     for (let i = 0; i < count; i++) {
       const x0 = s.x + i * step;
+      const g = ctx.createLinearGradient(0, s.y, 0, baseY);
+      g.addColorStop(0, "#ff6b78"); g.addColorStop(1, "#b81d2c");
+      ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.moveTo(x0, baseY);
-      ctx.lineTo(x0 + step / 2, s.y);
-      ctx.lineTo(x0 + step, baseY);
-      ctx.closePath();
-      ctx.fill();
+      ctx.moveTo(x0, baseY); ctx.lineTo(x0 + step / 2, s.y); ctx.lineTo(x0 + step, baseY); ctx.closePath(); ctx.fill();
+      // tip highlight
+      ctx.strokeStyle = "rgba(255,255,255,0.5)"; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x0 + step / 2, s.y); ctx.lineTo(x0 + step * 0.30, baseY * 0.5 + s.y * 0.5); ctx.stroke();
     }
+    ctx.restore();
   }
 
   function drawStar(cx, cy, r) {
@@ -665,186 +638,280 @@
     for (let i = 0; i < 10; i++) {
       const ang = (Math.PI / 5) * i - Math.PI / 2;
       const rad = i % 2 === 0 ? r : r * 0.45;
-      const x = cx + Math.cos(ang) * rad;
-      const y = cy + Math.sin(ang) * rad;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const px = cx + Math.cos(ang) * rad, py = cy + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
     }
-    ctx.closePath();
-    ctx.fill();
+    ctx.closePath(); ctx.fill();
   }
 
-  function drawPlatform(p) {
-    ctx.fillStyle = COLORS.solid;
-    ctx.fillRect(p.x, p.y, p.w, p.h);
-    // Subtle top "liseré" — a tell that real ground has and the fake floor lacks.
-    ctx.fillStyle = "#333333";
-    ctx.fillRect(p.x, p.y, p.w, 2);
+  function drawGoal(g) {
+    const cx = g.x + g.w / 2, cy = g.y + g.h / 2;
+    const pulse = reduceEffects ? 0.7 : 0.55 + 0.45 * (0.5 + 0.5 * Math.sin(now() / 260));
+    ctx.save();
+    ctx.shadowColor = "rgba(244,194,13," + pulse.toFixed(3) + ")";
+    ctx.shadowBlur = 14 + 16 * pulse;
+    const grad = ctx.createLinearGradient(g.x, g.y, g.x + g.w, g.y + g.h);
+    grad.addColorStop(0, "#fff0a8"); grad.addColorStop(0.5, "#f4c20d"); grad.addColorStop(1, "#d79a00");
+    ctx.fillStyle = grad;
+    if (g.star) { drawStar(cx, cy, g.w / 2 + 4); }
+    else { roundRectPath(g.x, g.y, g.w, g.h, 6); ctx.fill(); }
+    ctx.restore();
+  }
+
+  function pickAnim() {
+    if (!player.onGround) return player.vy < 0 ? SPRITES.jump : SPRITES.fall;
+    if (Math.abs(player.vx) > 0.3) return SPRITES.walk;
+    return SPRITES.idle;
+  }
+
+  function drawPlayer() {
+    const px = player.x, py = player.y;
+    // soft ground shadow for depth
+    if (player.onGround && !reduceEffects) {
+      ctx.save();
+      ctx.fillStyle = "rgba(20,24,48,0.22)";
+      ctx.beginPath();
+      ctx.ellipse(px + player.w / 2, py + player.h - 1, player.w / 2 + 2, 5, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.restore();
+    }
+    // facing follows movement, persists when idle
+    if (player.vx > 0.3) facing = 1; else if (player.vx < -0.3) facing = -1;
+
+    const anim = pickAnim();
+    const frame = anim.frames[Math.floor(now() / (1000 / anim.fps)) % anim.frames.length];
+
+    if (frame && frame.complete && frame.naturalWidth > 0) {
+      const dx = px + SPR_DX, dy = py + SPR_DY;
+      const prevSmooth = ctx.imageSmoothingEnabled;
+      ctx.imageSmoothingEnabled = false; // keep pixel art crisp when scaled
+      ctx.save();
+      if (facing === -1) { ctx.translate(dx + SPR_W, dy); ctx.scale(-1, 1); ctx.drawImage(frame, 0, 0, SPR_W, SPR_H); }
+      else ctx.drawImage(frame, dx, dy, SPR_W, SPR_H);
+      ctx.restore();
+      ctx.imageSmoothingEnabled = prevSmooth;
+    } else {
+      // fallback while the sprite frames are still loading
+      ctx.fillStyle = COLORS.player;
+      roundRectPath(px, py, player.w, player.h, 7); ctx.fill();
+    }
   }
 
   function drawDecoration(d) {
     if (d.type === "fakefloor") {
-      // Looks like ground but: (1) lighter body, (2) a faint shimmer hinting "not solid",
-      // (3) a DARK recessed top edge — the opposite of real ground's lighter top liseré.
-      const pulse = reduceEffects ? 1 : 0.92 + 0.08 * Math.sin(performance.now() / 240);
-      ctx.save();
-      ctx.globalAlpha = pulse;
-      ctx.fillStyle = "#343434";
-      ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.restore();
-      ctx.fillStyle = "#101010";
-      ctx.fillRect(d.x, d.y, d.w, 2);
+      // Mimics ground but: lighter body, NO bright top bevel (recessed dark edge) + faint shimmer.
+      const pulse = reduceEffects ? 1 : 0.92 + 0.08 * Math.sin(now() / 240);
+      const g = ctx.createLinearGradient(0, d.y, 0, d.y + d.h);
+      g.addColorStop(0, "#4a5482"); g.addColorStop(0.1, "#3c456e"); g.addColorStop(1, "#222845");
+      ctx.save(); ctx.globalAlpha = pulse; ctx.fillStyle = g; ctx.fillRect(d.x, d.y, d.w, d.h); ctx.restore();
+      ctx.fillStyle = "rgba(0,0,0,0.45)"; ctx.fillRect(d.x, d.y, d.w, 3); // dark recessed top (the tell)
       return;
     }
     if (d.type === "wall") {
-      // Foreground illusion: drawn translucent so the player is faintly visible through it.
-      const shimmer = reduceEffects ? 0.85 : 0.82 + 0.06 * Math.sin(performance.now() / 220);
+      const shimmer = reduceEffects ? 0.85 : 0.80 + 0.07 * Math.sin(now() / 220);
       ctx.save();
       ctx.globalAlpha = shimmer;
-      ctx.fillStyle = "#0d0d0d";
-      ctx.fillRect(d.x, d.y, d.w, d.h);
+      const g = ctx.createLinearGradient(d.x, 0, d.x + d.w, 0);
+      g.addColorStop(0, "#15182c"); g.addColorStop(0.5, "#0c0e1c"); g.addColorStop(1, "#15182c");
+      ctx.fillStyle = g; ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = "rgba(120,150,255,0.10)"; ctx.fillRect(d.x, d.y, 3, d.h);
       ctx.restore();
       return;
     }
     if (d.type === "sign") {
-      ctx.fillStyle = "#caa46a";
-      ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.strokeStyle = "#6b4f2a";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(d.x, d.y, d.w, d.h);
-      ctx.fillStyle = "#3a2a12";
-      ctx.font = "bold 13px 'Courier New', monospace";
-      ctx.textAlign = "center";
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.3)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 4;
+      ctx.fillStyle = "#caa46a"; roundRectPath(d.x, d.y, d.w, d.h, 6); ctx.fill();
+      ctx.restore();
+      ctx.strokeStyle = "#6b4f2a"; ctx.lineWidth = 3; roundRectPath(d.x, d.y, d.w, d.h, 6); ctx.stroke();
+      ctx.fillStyle = "#3a2a12"; ctx.font = "bold 13px 'Courier New', monospace"; ctx.textAlign = "center";
       const lines = d.text.split("\n");
-      for (let i = 0; i < lines.length; i++) {
-        ctx.fillText(lines[i], d.x + d.w / 2, d.y + 26 + i * 18);
-      }
+      for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], d.x + d.w / 2, d.y + 26 + i * 18);
       ctx.textAlign = "left";
       return;
-    }
-    if (d.type === "loading") {
-      const touching = player && aabb(player, d);
-      ctx.save();
-      // Flicker slightly when the player walks through it (signals: not solid).
-      ctx.globalAlpha = touching && !reduceEffects ? 0.7 + 0.25 * Math.sin(performance.now() / 60) : 1;
-      ctx.fillStyle = "#e7e7e2";
-      ctx.fillRect(d.x, d.y, d.w, d.h);
-      ctx.strokeStyle = "#1b1b1b";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(d.x, d.y, d.w, d.h);
-      // Title bar
-      ctx.fillStyle = "#2D7DD2";
-      ctx.fillRect(d.x, d.y, d.w, 26);
-      ctx.fillStyle = "#fff";
-      ctx.font = "bold 12px 'Courier New', monospace";
-      ctx.textAlign = "left";
-      ctx.fillText("CHARGEMENT…", d.x + 8, d.y + 18);
-      // Progress bar stuck at 99%
-      const barX = d.x + 20, barY = d.y + 70, barW = d.w - 40, barH = 22;
-      ctx.fillStyle = "#cfcfca";
-      ctx.fillRect(barX, barY, barW, barH);
-      ctx.fillStyle = "#3aa655";
-      ctx.fillRect(barX, barY, barW * 0.99, barH);
-      ctx.fillStyle = "#1b1b1b";
-      ctx.font = "bold 22px 'Courier New', monospace";
-      ctx.textAlign = "center";
-      ctx.fillText("99%", d.x + d.w / 2, d.y + 130);
-      ctx.textAlign = "left";
-      ctx.restore();
     }
   }
 
   function drawButton(u) {
-    ctx.fillStyle = "#c0392b";
-    ctx.fillRect(u.x, u.y, u.w, u.h);
-    ctx.strokeStyle = "#7b241c";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(u.x, u.y, u.w, u.h);
-    ctx.fillStyle = "#fff";
-    ctx.font = "bold 12px 'Courier New', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(u.label, u.x + u.w / 2, u.y + u.h / 2 + 4);
+    ctx.fillStyle = "#c0392b"; roundRectPath(u.x, u.y, u.w, u.h, 6); ctx.fill();
+    ctx.strokeStyle = "#7b241c"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 12px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText(u.label, u.x + u.w / 2, u.y + u.h / 2 + 4); ctx.textAlign = "left";
+  }
+
+  function glossyButton(b, fill, stroke, label, fontSize) {
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 8; ctx.shadowOffsetY = 4;
+    const g = ctx.createLinearGradient(0, b.y, 0, b.y + b.h);
+    g.addColorStop(0, fill[0]); g.addColorStop(1, fill[1]);
+    ctx.fillStyle = g; roundRectPath(b.x, b.y, b.w, b.h, 8); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = stroke; ctx.lineWidth = 2; roundRectPath(b.x, b.y, b.w, b.h, 8); ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.font = "bold " + (fontSize || 14) + "px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 5); ctx.textAlign = "left";
+  }
+
+  function drawMetalV(x, y, w, h) {
+    const g = ctx.createLinearGradient(x, 0, x + w, 0);
+    g.addColorStop(0, "#8089a8"); g.addColorStop(0.45, "#454d70"); g.addColorStop(1, "#272d4a");
+    ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = "rgba(255,255,255,0.28)"; ctx.fillRect(x, y, 2, h);
+    ctx.fillStyle = "rgba(0,0,0,0.25)"; ctx.fillRect(x + w - 1.5, y, 1.5, h);
+  }
+  function drawMetalH(x, y, w, h) {
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, "#8089a8"); g.addColorStop(0.5, "#454d70"); g.addColorStop(1, "#272d4a");
+    ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = "rgba(255,255,255,0.28)"; ctx.fillRect(x, y, w, 2);
+  }
+  function drawCageBars(x, y, w, h, n) {
+    const bw = 5, gap = (w - n * bw) / (n + 1);
+    for (let i = 0; i < n; i++) drawMetalV(x + gap + i * (bw + gap), y, bw, h);
+  }
+  function drawCageBack(cg, lv) {
+    const innerX = cg.x + 16, innerW = cg.w - 32, top = cg.y + 18, botY = 480;
+    ctx.fillStyle = "rgba(36,42,74,0.06)"; ctx.fillRect(innerX, top, innerW, botY - top);
+    drawMetalH(cg.x, cg.y, cg.w, 18);                       // top beam
+    drawCageBars(innerX, cg.y + 18, innerW, 12, 6);         // short decorative ceiling bars (clear of the panel)
+    drawCageBars(cg.x + cg.w - 16, top, 16, botY - top, 2); // right wall (always)
+    if (lv.cageEntered) drawCageBars(cg.x, top, 16, botY - top, 2); // left wall = slammed gate
+  }
+  function drawCageFront(cg, lv) {
+    const cx = cg.x + cg.w / 2, bar = cg.bar;
+    // Dark console panel so the (light) loading text is clearly readable on the light stage.
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 10; ctx.shadowOffsetY = 4;
+    ctx.fillStyle = "rgba(18,22,42,0.93)"; roundRectPath(358, 276, 220, 62, 8); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = "rgba(120,150,255,0.5)"; ctx.lineWidth = 1.5; roundRectPath(358, 276, 220, 62, 8); ctx.stroke();
+    // Title (clearly visible)
+    ctx.fillStyle = "#e6ebff"; ctx.font = "bold 15px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText("CHARGEMENT…", cx, 297);
+    // Progress bar
+    ctx.fillStyle = "rgba(0,0,0,0.45)"; roundRectPath(bar.x, bar.y, bar.w, bar.h, 5); ctx.fill();
+    const fillW = Math.max(4, bar.w * lv.loadProgress);
+    ctx.save(); roundRectPath(bar.x, bar.y, fillW, bar.h, 5); ctx.clip();
+    const bg = ctx.createLinearGradient(bar.x, 0, bar.x + bar.w, 0);
+    bg.addColorStop(0, "#36d07a"); bg.addColorStop(1, "#23a45a");
+    ctx.fillStyle = bg; ctx.fillRect(bar.x, bar.y, bar.w, bar.h); ctx.restore();
+    ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.lineWidth = 1.5; roundRectPath(bar.x, bar.y, bar.w, bar.h, 5); ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.font = "bold 13px 'Courier New', monospace";
+    ctx.fillText(Math.round(lv.loadProgress * 100) + "%", cx, bar.y + bar.h - 5);
+    // Buttons — PASSER always (the trap); ATTENDRE only once revealed after the 98% freeze.
+    glossyButton(cg.btnSkip, ["#ff5a4d", "#c0291c"], "#7b1d14", "PASSER", 15);
+    if (lv.waitVisible) glossyButton(cg.btnWait, ["#3aa0ff", "#1c5fd0"], "#13407e", "ATTENDRE", 15);
     ctx.textAlign = "left";
   }
 
-  function drawGoal(g) {
-    ctx.fillStyle = COLORS.goal;
-    if (g.star) {
-      drawStar(g.x + g.w / 2, g.y + g.h / 2, g.w / 2 + 3);
-      ctx.strokeStyle = "#b8860b";
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-    } else {
-      ctx.fillRect(g.x, g.y, g.w, g.h);
-      ctx.strokeStyle = "#b8860b";
-      ctx.lineWidth = 2;
-      ctx.strokeRect(g.x, g.y, g.w, g.h);
+  function wrapText(text, maxW) {
+    const words = text.split(" "), lines = []; let cur = "";
+    for (let i = 0; i < words.length; i++) {
+      const test = cur ? cur + " " + words[i] : words[i];
+      if (ctx.measureText(test).width > maxW && cur) { lines.push(cur); cur = words[i]; }
+      else cur = test;
     }
+    if (cur) lines.push(cur);
+    return lines;
+  }
+  function drawNarratorFace(cx, cy, r) {
+    ctx.save();
+    ctx.shadowColor = "rgba(170,90,255,0.6)"; ctx.shadowBlur = 16;
+    const g = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+    g.addColorStop(0, "#b06bff"); g.addColorStop(1, "#5a2db0");
+    ctx.fillStyle = g; roundRectPath(cx - r, cy - r, 2 * r, 2 * r, r * 0.5); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(cx - r * 0.5, cy - r * 0.18, r * 0.4, r * 0.2);
+    ctx.fillRect(cx + r * 0.1, cy - r * 0.18, r * 0.4, r * 0.2);
+    ctx.fillStyle = "#1b1b2e";
+    ctx.fillRect(cx - r * 0.18, cy - r * 0.16, r * 0.14, r * 0.16);
+    ctx.fillRect(cx + r * 0.34, cy - r * 0.16, r * 0.14, r * 0.16);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.2; ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(cx - r * 0.32, cy + r * 0.38); ctx.lineTo(cx + r * 0.4, cy + r * 0.2); ctx.stroke();
+    ctx.lineCap = "butt";
+  }
+  function drawNarrator() {
+    if (narrator.life <= 0 || !narrator.full) return;
+    const elapsed = narrator.dur - narrator.life;
+    const alpha = Math.max(0, Math.min(1, Math.min(elapsed / 180, narrator.life / 450)));
+    const t = now() / 1000;
+    const avR = 26, avX = 904 - avR, avY = 86 + Math.sin(t * 2) * 3;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = "14px 'Courier New', monospace";
+    const maxW = 300, padX = 12, padY = 9, lineH = 19;
+    // Bubble sized from the FULL text (stable); content is the typed-so-far prefix + a blinking cursor.
+    const linesFull = wrapText(narrator.full, maxW);
+    let tw = 0; for (let i = 0; i < linesFull.length; i++) tw = Math.max(tw, ctx.measureText(linesFull[i]).width);
+    const bw = Math.max(130, Math.min(maxW, tw) + padX * 2);
+    const bh = linesFull.length * lineH + padY * 2;
+    const bx = Math.max(12, avX - avR - 14 - bw);
+    const by = Math.max(12, avY - bh / 2);
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.3)"; ctx.shadowBlur = 10; ctx.shadowOffsetY = 4;
+    ctx.fillStyle = "#fdfdff"; roundRectPath(bx, by, bw, bh, 10); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = "rgba(120,90,200,0.55)"; ctx.lineWidth = 2; roundRectPath(bx, by, bw, bh, 10); ctx.stroke();
+    ctx.fillStyle = "#fdfdff";
+    ctx.beginPath(); ctx.moveTo(bx + bw, by + bh / 2 - 8); ctx.lineTo(bx + bw + 16, by + bh / 2); ctx.lineTo(bx + bw, by + bh / 2 + 8); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#221b33"; ctx.textAlign = "left";
+    const typing = narrator.chars < narrator.full.length;
+    const cursor = typing && (Math.floor(now() / 300) % 2 === 0) ? "▌" : "";
+    const linesShown = wrapText(narrator.full.slice(0, narrator.chars) + cursor, maxW);
+    for (let i = 0; i < linesShown.length; i++) ctx.fillText(linesShown[i], bx + padX, by + padY + lineH * (i + 1) - 5);
+    drawNarratorFace(avX, avY, avR);
+    ctx.restore();
+    ctx.textAlign = "left";
   }
 
-  function drawPlayer() {
-    ctx.fillStyle = COLORS.player;
-    ctx.fillRect(player.x, player.y, player.w, player.h);
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.fillRect(player.x + 6, player.y + 9, 5, 5);
-    ctx.fillRect(player.x + 19, player.y + 9, 5, 5);
+  function drawGroundMsg() {
+    if (ground.life <= 0 || !ground.full) return;
+    const elapsed = ground.dur - ground.life;
+    const alpha = Math.max(0, Math.min(1, Math.min(elapsed / 150, ground.life / 500)));
+    const typing = ground.chars < ground.full.length;
+    const cursor = typing && (Math.floor(now() / 300) % 2 === 0) ? "▌" : "";
+    const shown = ground.full.slice(0, ground.chars) + cursor;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = "bold 22px 'Courier New', monospace"; ctx.textAlign = "center";
+    // White text with a dark outline so it stays readable on the light stage ("au niveau du sol").
+    ctx.lineJoin = "round"; ctx.lineWidth = 5; ctx.strokeStyle = "rgba(10,12,28,0.9)";
+    ctx.strokeText(shown, VIEW_W / 2, 514);
+    ctx.fillStyle = "#ffffff"; ctx.fillText(shown, VIEW_W / 2, 514);
+    ctx.restore();
+    ctx.textAlign = "left";
   }
 
   function drawPopup(p) {
     const w = p.win;
-    // Window body
-    ctx.fillStyle = "#c3c3c3";
-    ctx.fillRect(w.x, w.y, w.w, w.h);
-    ctx.strokeStyle = "#000";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(w.x, w.y, w.w, w.h);
-    // Title bar
-    ctx.fillStyle = "#000080";
-    ctx.fillRect(w.x, w.y, w.w, 28);
-    ctx.fillStyle = "#fff";
-    ctx.font = "bold 13px 'Courier New', monospace";
-    ctx.textAlign = "left";
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.45)"; ctx.shadowBlur = 20; ctx.shadowOffsetY = 8;
+    ctx.fillStyle = "#c8c8d0"; roundRectPath(w.x, w.y, w.w, w.h, 6); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.strokeRect(w.x, w.y, w.w, w.h);
+    ctx.fillStyle = "#000080"; ctx.fillRect(w.x, w.y, w.w, 28);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 13px 'Courier New', monospace"; ctx.textAlign = "left";
     ctx.fillText("ERREUR 404", w.x + 10, w.y + 19);
-    // Close cross
     const c = p.close;
-    ctx.fillStyle = "#e0e0e0";
-    ctx.fillRect(c.x, c.y, c.w, c.h);
-    ctx.strokeStyle = "#000";
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(c.x, c.y, c.w, c.h);
-    ctx.strokeStyle = "#c0392b";
-    ctx.lineWidth = 2.5;
+    ctx.fillStyle = "#e0e0e0"; ctx.fillRect(c.x, c.y, c.w, c.h);
+    ctx.strokeStyle = "#000"; ctx.lineWidth = 1.5; ctx.strokeRect(c.x, c.y, c.w, c.h);
+    ctx.strokeStyle = "#c0392b"; ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(c.x + 5, c.y + 5);
-    ctx.lineTo(c.x + c.w - 5, c.y + c.h - 5);
-    ctx.moveTo(c.x + c.w - 5, c.y + 5);
-    ctx.lineTo(c.x + 5, c.y + c.h - 5);
-    ctx.stroke();
-    // Message
-    ctx.fillStyle = "#1b1b1b";
-    ctx.font = "13px 'Courier New', monospace";
-    ctx.textAlign = "center";
+    ctx.moveTo(c.x + 5, c.y + 5); ctx.lineTo(c.x + c.w - 5, c.y + c.h - 5);
+    ctx.moveTo(c.x + c.w - 5, c.y + 5); ctx.lineTo(c.x + 5, c.y + c.h - 5); ctx.stroke();
+    ctx.fillStyle = "#1b1b1b"; ctx.font = "13px 'Courier New', monospace"; ctx.textAlign = "center";
     ctx.fillText("Votre ordinateur a peut-être un problème.", w.x + w.w / 2, w.y + 90);
     ctx.fillText("Cliquez pour continuer.", w.x + w.w / 2, w.y + 112);
-    // Accept button
-    const b = p.accept;
-    ctx.fillStyle = "#3aa655";
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.strokeStyle = "#1f5e30";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
-    ctx.fillStyle = "#fff";
-    ctx.font = "bold 14px 'Courier New', monospace";
-    ctx.fillText("Accepter l'arnaque", b.x + b.w / 2, b.y + b.h / 2 + 5);
+    glossyButton(p.accept, ["#43c46a", "#2c8f48"], "#1f5e30", "Accepter l'arnaque", 14);
     ctx.textAlign = "left";
   }
 
   function drawHud() {
-    ctx.fillStyle = COLORS.hud;
-    ctx.font = "14px 'Courier New', monospace";
+    ctx.fillStyle = COLORS.hud; ctx.font = "14px 'Courier New', monospace"; ctx.textAlign = "left";
+    ctx.fillText("Morts: " + deaths, 16, 26);
+    ctx.fillText("Niveau " + (currentLevel + 1) + "/" + LEVEL_DEFS.length, 16, 44); // no title (would spoil the troll)
+    ctx.fillStyle = "rgba(74,84,131,0.7)"; ctx.font = "11px 'Courier New', monospace"; ctx.textAlign = "right";
+    ctx.fillText("←/→ ou Q/D · Espace/↑ = saut · souris = UI", VIEW_W - 14, VIEW_H - 12);
     ctx.textAlign = "left";
-    ctx.fillText("Morts: " + deaths, 14, 22);
-    ctx.fillText("Niveau " + (currentLevel + 1) + "/" + LEVEL_DEFS.length + " — " + level.name, 14, 40);
   }
 
   function drawHint() {
@@ -852,23 +919,19 @@
     if (level.hint && attempts >= level.hintThreshold) text = level.hint;
     else if (level.idleHint && (idleTimer > 2000 || attempts >= 2)) text = level.idleHint;
     if (!text) return;
-    ctx.fillStyle = "rgba(0,0,0,0.45)";
-    ctx.font = "italic 16px 'Courier New', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(text, VIEW_W / 2, VIEW_H - 24);
-    ctx.textAlign = "left";
+    ctx.fillStyle = "rgba(60,70,120,0.6)"; ctx.font = "italic 16px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText(text, VIEW_W / 2, VIEW_H - 28); ctx.textAlign = "left";
   }
 
   function drawTaunt() {
     if (tauntTimer <= 0) return;
     ctx.save();
-    ctx.globalAlpha = Math.min(1, tauntTimer / 400);
-    ctx.fillStyle = "#c0392b";
-    ctx.font = "bold 22px 'Courier New', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText(tauntText, VIEW_W / 2, 90);
-    ctx.restore();
-    ctx.textAlign = "left";
+    ctx.globalAlpha = Math.min(1, tauntTimer / 700); // fade out over the last 700ms
+    ctx.fillStyle = "#e63946";
+    ctx.shadowColor = "rgba(230,57,70,0.5)"; ctx.shadowBlur = 12;
+    ctx.font = "bold 24px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText(tauntText, VIEW_W / 2, 92);
+    ctx.restore(); ctx.textAlign = "left";
   }
 
   function drawParticles() {
@@ -883,118 +946,110 @@
   }
 
   function drawWonScreen() {
-    ctx.fillStyle = "rgba(10,10,12,0.92)";
-    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-    ctx.fillStyle = "#f4c20d";
-    ctx.font = "bold 34px 'Courier New', monospace";
-    ctx.textAlign = "center";
-    ctx.fillText("BRAVO !", VIEW_W / 2, 200);
-    ctx.fillStyle = "#f5f5f0";
-    ctx.font = "18px 'Courier New', monospace";
-    ctx.fillText("Tu as survécu aux mensonges de l'UI.", VIEW_W / 2, 250);
+    ctx.fillStyle = "rgba(10,10,22,0.9)"; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.save();
+    ctx.shadowColor = "rgba(255,210,63,0.6)"; ctx.shadowBlur = 24;
+    ctx.fillStyle = "#f4c20d"; ctx.font = "bold 36px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText("BRAVO !", VIEW_W / 2, 196);
+    ctx.restore();
+    ctx.fillStyle = "#eef0ff"; ctx.font = "18px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText("Tu as survécu aux mensonges de l'UI.", VIEW_W / 2, 246);
     ctx.font = "bold 22px 'Courier New', monospace";
-    ctx.fillText("Morts totales : " + deaths, VIEW_W / 2, 310);
-    // "Rejouer" button (clickable hitbox = REPLAY_BTN)
-    const b = REPLAY_BTN;
-    ctx.fillStyle = "#3aa655";
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.strokeStyle = "#1f5e30";
-    ctx.lineWidth = 2;
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
-    ctx.fillStyle = "#fff";
-    ctx.font = "bold 18px 'Courier New', monospace";
-    ctx.fillText("Rejouer", VIEW_W / 2, b.y + b.h / 2 + 6);
-    ctx.fillStyle = "#888";
-    ctx.font = "13px 'Courier New', monospace";
-    ctx.fillText("(ou touche ENTRÉE)", VIEW_W / 2, b.y + b.h + 24);
+    ctx.fillText("Morts totales : " + deaths, VIEW_W / 2, 308);
+    glossyButton(REPLAY_BTN, ["#43c46a", "#2c8f48"], "#1f5e30", "Rejouer", 18);
+    ctx.fillStyle = "#8890c0"; ctx.font = "13px 'Courier New', monospace"; ctx.textAlign = "center";
+    ctx.fillText("(ou touche ENTRÉE)", VIEW_W / 2, REPLAY_BTN.y + REPLAY_BTN.h + 26);
     ctx.textAlign = "left";
   }
 
   function render() {
-    // Screen shake offset
-    let ox = 0, oy = 0;
-    if (shakeTimer > 0 && !reduceEffects) {
-      ox = (Math.random() - 0.5) * 8;
-      oy = (Math.random() - 0.5) * 8;
-    }
-    ctx.setTransform(1, 0, 0, 1, ox, oy);
+    // 1) Full-screen vibrant backdrop (covers any letterbox area)
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    drawBackdrop();
 
-    // Background
-    ctx.fillStyle = COLORS.bg;
-    ctx.fillRect(-10, -10, VIEW_W + 20, VIEW_H + 20);
+    // 2) World transform: scale-to-fit, centered, + screen shake
+    let ox = 0, oy = 0;
+    if (shakeTimer > 0 && !reduceEffects) { ox = (Math.random() - 0.5) * 9; oy = (Math.random() - 0.5) * 9; }
+    ctx.setTransform(viewScale, 0, 0, viewScale, viewOffsetX + ox, viewOffsetY + oy);
+    ctx.save();
+    roundRectPath(0, 0, VIEW_W, VIEW_H, 0); ctx.clip();
+
+    drawStage();
 
     if (state === "WON") {
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
       drawWonScreen();
+      ctx.restore();
       return;
     }
 
-    // Spikes first (so the N5 fake floor can hide them).
     for (let i = 0; i < level.spikes.length; i++) drawSpikes(level.spikes[i]);
+    // Real platforms only — cage walls are flagged visible:false and drawn by drawCageBack/Front.
+    for (let i = 0; i < level.platforms.length; i++) { const p = level.platforms[i]; if (p.solid && p.visible !== false) drawPlatform(p); }
+    for (let i = 0; i < level.decorations.length; i++) if (!level.decorations[i].foreground) drawDecoration(level.decorations[i]);
+    for (let i = 0; i < level.ui.length; i++) if (level.ui[i].label) drawButton(level.ui[i]);
 
-    // Solid platforms
-    for (let i = 0; i < level.platforms.length; i++) {
-      if (level.platforms[i].solid) drawPlatform(level.platforms[i]);
-    }
-
-    // Background decorations
-    for (let i = 0; i < level.decorations.length; i++) {
-      if (!level.decorations[i].foreground) drawDecoration(level.decorations[i]);
-    }
-
-    // Trap UI buttons
-    for (let i = 0; i < level.ui.length; i++) {
-      if (level.ui[i].type === "button") drawButton(level.ui[i]);
-    }
-
-    // Goal then player
+    if (level.special.cage) drawCageBack(level.special.cage, level);
     drawGoal(level.goal);
     drawPlayer();
     drawParticles();
 
-    // Foreground decorations (the N5 illusory wall sits in front of the player)
-    for (let i = 0; i < level.decorations.length; i++) {
-      if (level.decorations[i].foreground) drawDecoration(level.decorations[i]);
-    }
+    for (let i = 0; i < level.decorations.length; i++) if (level.decorations[i].foreground) drawDecoration(level.decorations[i]);
 
-    // Modal popup on top of the world
+    if (level.special.cage) drawCageFront(level.special.cage, level);
     if (popupOpen && level.special.popup) drawPopup(level.special.popup);
 
-    // HUD / hints / taunt (unaffected by shake)
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
     drawHud();
     drawHint();
     drawTaunt();
+    drawGroundMsg();
+    drawNarrator();
+    ctx.restore();
 
-    // Death flash overlay
+    // 3) Death flash (full screen)
     if (flashTimer > 0 && !reduceEffects) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.save();
       ctx.globalAlpha = (flashTimer / flashDur) * 0.5;
       ctx.fillStyle = flashColor;
-      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.restore();
     }
   }
 
-  /* ------------------------------------------------------------------ *
+  /* ================================================================== *
    * Main loop (fixed timestep accumulator)
-   * ------------------------------------------------------------------ */
-  let lastTime = performance.now();
+   * ================================================================== */
+  let lastTime = now();
   let acc = 0;
-  function frame(now) {
-    let delta = now - lastTime;
-    lastTime = now;
-    if (delta > 200) delta = 200; // avoid spiral of death after tab switches
+  function frame(t) {
+    let delta = t - lastTime; lastTime = t;
+    if (delta > 200) delta = 200;
     acc += delta;
-    while (acc >= FIXED_DT) {
-      update();
-      acc -= FIXED_DT;
-    }
+    while (acc >= FIXED_DT) { update(); acc -= FIXED_DT; }
     render();
     requestAnimationFrame(frame);
   }
 
-  // Boot
+  // Minimal test/inspection seam (used by the headless harness; harmless in the browser).
+  window.__ui_test__ = {
+    getState: function () {
+      return {
+        level: currentLevel + 1, deaths: deaths, won: state === "WON",
+        px: player ? player.x : null, py: player ? player.y : null,
+        grounded: player ? player.onGround : false,
+        cageEntered: level ? !!level.cageEntered : false,
+        cageUnlocked: level ? !!level.cageUnlocked : false,
+        waitVisible: level ? !!level.waitVisible : false,
+        loadProgress: level ? level.loadProgress : 0,
+        narratorActive: narrator.life > 0,
+        narratorText: narrator.life > 0 ? narrator.full : "",
+        groundActive: ground.life > 0
+      };
+    }
+  };
+
+  window.addEventListener("resize", resize);
+  resize();
   enterLevel(0);
   requestAnimationFrame(frame);
 })();

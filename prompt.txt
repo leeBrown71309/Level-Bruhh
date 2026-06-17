@@ -10,8 +10,14 @@ instantanée après la mort. Le fil rouge est : « l'interface ment ».
 # 0. CONTRAINTES TECHNIQUES GLOBALES (NON NÉGOCIABLES)
 
 ## Canvas & coordonnées
-- Canvas de 960×540 px, NON responsive. La taille CSS == attributs width/height (aucune mise à l'échelle).
-- Repère (0,0) en haut à gauche, axe Y vers le bas. Chaque niveau tient dans cet écran fixe (pas de scroll/caméra).
+- Le canvas REMPLIT tout le viewport du navigateur (plein écran), pour TOUS les niveaux.
+- Le MONDE de jeu reste un espace logique fixe de 960×540 px (toute la physique et les coordonnées des niveaux
+  sont en unités-monde). À chaque resize, dimensionne le canvas à window.innerWidth/innerHeight et applique une
+  mise à l'échelle UNIFORME « contain » : viewScale = min(canvas.w/960, canvas.h/540), centrée (offsets), avec
+  letterbox rempli par le fond. Le rendu du monde se fait via setTransform(viewScale,0,0,viewScale,offX,offY).
+- Repère (0,0) en haut à gauche, axe Y vers le bas. Chaque niveau tient dans l'écran logique (pas de scroll/caméra).
+- Mapping souris : convertir client(x,y) -> monde en tenant compte de getBoundingClientRect, du ratio
+  canvas.width/rect.width ET de (viewScale, offX, offY) : worldX = (cx - offX)/viewScale, etc.
 
 ## Boucle & timing (physique déterministe)
 - requestAnimationFrame + PAS DE TEMPS FIXE 60 FPS via accumulateur (FIXED_DT = 1000/60). La physique doit
@@ -70,7 +76,22 @@ instantanée après la mort. Le fil rouge est : « l'interface ment ».
 ## Feedback (rend le jeu « drôle », pas seulement frustrant)
 - Mort : explosion de particules du carré, flash rouge plein écran, léger screenshake, son court WebAudio
   (oscillateur, AUCUN asset externe). Validation de niveau : petit son aigu + flash de validation.
-- Messages taquins contextuels à la mort (variant selon le troll), affichés brièvement.
+- Messages taquins contextuels à la mort (variant selon le troll). Ils RESTENT affichés ~2,4 s puis
+  disparaissent en FONDU (fade-out sur les ~700 dernières ms).
+
+## Messages : narrateur troll + texte de jeu au sol (DEUX canaux distincts, animation TYPING)
+- Les deux canaux écrivent leur texte caractère par caractère (effet machine à écrire + curseur clignotant),
+  RESTENT affichés assez longtemps pour être lus (~5–6 s) puis disparaissent en fondu.
+- NARRATEUR troll : petit personnage/visage narquois + bulle (coin haut-droite). Se moque du joueur à des
+  MOMENTS CLÉS. Réutilisable, piloté par des ÉVÉNEMENTS par niveau : narrator: { <event>: { text, delay, dur } } ;
+  narrate(text,delay,dur) / narrateEvent(key). Survit à la mort ; nettoyé au restart.
+- TEXTE DE JEU AU SOL : phrase BLANCHE (contour sombre pour rester lisible) centrée au niveau du sol — voix
+  « neutre » du jeu (indications/ambiance), DISTINCTE du narrateur. sayGround(text,delay,dur).
+- N1 (interactions enrichies, vivantes mais pas intrusives) :
+  - clic ATTENDRE => (a) texte sol « Il ne se passe rien. Qu'allez-vous faire ? » ET (b) narrateur « wait »
+    (différé ~1,5 s : « Tu cliques ATTENDRE… et tu attends vraiment ? »).
+  - joueur INACTIF ~7 s après s'être libéré => narrateur « idle » (re-troll).
+  - mort sur PASSER => narrateur « death ». Les autres niveaux brancheront leurs propres événements.
 
 ## Indices progressifs (« injuste mais juste »)
 - Compteur de TENTATIVES par niveau. Seuil par défaut = 3 échecs => afficher un indice discret en bas d'écran
@@ -78,16 +99,27 @@ instantanée après la mort. Le fil rouge est : « l'interface ment ».
   La surprise initiale est préservée ; personne ne reste bloqué.
 
 ## Rendu, palette & accessibilité
-- Style rétro/minimaliste. Palette en constantes :
-  fond #F5F5F0 ; joueur #2D7DD2 ; objectif #F4C20D ; pics #E63946 ; sol/solide #1B1B1B ;
-  texte HUD #888 (monospace).
+- Style 3D MINIMALISTE et CHATOYANT (vif mais épuré) :
+  - Fond plein écran : dégradé indigo→teal avec un halo radial qui se déplace lentement (chatoyant).
+  - Aire de jeu (le monde 960×540) : fond clair dégradé (#FBFCFF→#E6EBF6) + cadre lumineux, pour que les
+    objets ressortent et que les « tells » de couleur restent lisibles.
+  - Blocs/sol : effet 3D par biseau (dégradé vertical clair→sombre, liseré clair en haut, ombre portée).
+  - Joueur : sprite pixel-art animé « Ninja Frog » (idle/course/saut/chute) + ombre portée au sol, rendu net
+    (imageSmoothingEnabled = false) ; objectif : doré avec halo pulsant (étoile au N3) ; pics : triangles en
+    dégradé rouge avec pointe surlignée.
+- Daltonisme : chaque type d'objet est distinguable par la FORME, pas seulement la couleur (pics = triangles,
+  joueur/objectif = carrés de couleurs très contrastées). Contraste suffisant joueur/objectif/fond.
 - Daltonisme : chaque type d'objet est distinguable par la FORME, pas seulement la couleur (pics = triangles,
   joueur/objectif = carrés de couleurs très contrastées). Contraste suffisant joueur/objectif/fond.
 - Le jeu doit rester jouable sans le son.
 - Compteur de morts affiché discrètement en haut à gauche (monospace, ~14 px, gris).
+- HUD : afficher UNIQUEMENT « Niveau X/Y » (JAMAIS le nom du niveau — il spoilerait le troll).
+- Le texte/panneau de chargement (cage N1) doit être bien LISIBLE (panneau sombre derrière le texte clair,
+  pas de texte clair sur fond clair).
 
 # 1. MÉCANIQUES DE BASE
-- Joueur : carré bleu 30×30. Objectif : champ `goal {x,y,w,h}` de 30×30, rendu comme un CARRÉ JAUNE dans
+- Joueur : hitbox PHYSIQUE 30×30, rendue par un SPRITE animé « Ninja Frog » (idle 11 img, course 10 img,
+  saut 1 img, chute 1 img ; ~32×32 px, retourné horizontalement selon le sens). Objectif : champ `goal {x,y,w,h}` de 30×30, rendu comme un CARRÉ JAUNE dans
   tous les niveaux SAUF le N3 où il est rendu comme une ÉTOILE mobile (même champ `goal`, animé). Le contact
   joueur↔goal passe au niveau suivant.
 - Obstacles : blocs (sol/plateformes) solides ; pics rouges = lethal.
@@ -97,14 +129,24 @@ instantanée après la mort. Le fil rouge est : « l'interface ment ».
 
 # 2. DONNÉES DES 5 NIVEAUX (coordonnées exactes, sol = y 480→540)
 
-## Niveau 1 — Le Faux Chargement  (thème UI : tutoriel de la règle « ce que tu vois n'est pas solide »)
+## Niveau 1 — Le Faux Chargement (la CAGE)  (thème UI : l'impatience tue, la patience libère)
 - spawn {60,450}. goal {895,450,30,30}. platforms : sol plein {0,480,960,60} solid.
-- decorations : panneau de chargement {380,250,230,230} (descend jusqu'au sol) avec texte "CHARGEMENT… 99%".
-- ui : bouton "PASSER LE CHARGEMENT" rect {405,360,180,46}, solid:false.
-  Piège : (a) CLIC souris dans ce rect = mort ; (b) ATTERRIR dessus par le haut (feet sur y=360, vy>0) = mort.
-  Sûr : marcher HORIZONTALEMENT à travers le panneau/texte (aucune collision solide) jusqu'à l'objectif.
-- Tutoriel généreux (override du seuil global) : après 2 s d'inactivité OU 2 échecs, indice « Avance… ne fais
-  pas confiance à l'écran. » Au contact horizontal du panneau, il scintille légèrement (signale non-solide).
+- special.cage : une CAGE VISIBLE dessinée dans le niveau (PAS une pop-up), posée sur le sol
+  (cg {x:340,y:250,w:260}). Murs de collision DYNAMIQUES : plafond (toujours solide), porte GAUCHE
+  (entryX=410 : quand le centre du joueur dépasse 410, la porte SE FERME derrière lui — piégé, petit
+  screenshake + « clang »), porte DROITE = la SORTIE (solide tant que verrouillée). Le joueur n'est PAS
+  gelé : il se déplace/saute librement mais reste ENFERMÉ.
+  - Barre de chargement verte qui monte dès l'entrée (~5 s, fillRate 1/5000) puis SE FIGE à 98 %
+    (CAGE_STUCK_AT) — fausse impression de plantage. Purement décorative (n'ouvre jamais la sortie).
+  - Bouton « PASSER » (btnSkip {478,316,96,42}) = PIÈGE, TOUJOURS visible : mort instantanée.
+  - Bouton « ATTENDRE » (btnWait {366,316,100,42}) : INVISIBLE par défaut. Il n'apparaît que 10 s
+    (CAGE_REVEAL_MS) APRÈS que la barre s'est figée à 98 %. Une fois visible, le cliquer déverrouille
+    SILENCIEUSEMENT la sortie (AUCUN feedback ; les barreaux de sortie restent dessinés mais deviennent
+    traversables — « l'UI ment »).
+  - Ne cliquer sur rien => reste enfermé (le seul moyen de sortir = patienter jusqu'à ATTENDRE).
+- État (entré / déverrouillé / progression) réinitialisé à la mort.
+- Indice après 3 échecs : « La patience récompense… 🐢 ». (NOTE : l'ancien texte « ne fais pas confiance à
+  l'écran » reste RETIRÉ — réservé pour un futur troll.)
 
 ## Niveau 2 — Le Panneau Menteur  (thème UI : texte d'interface mensonger)
 - spawn {60,450}. goal {895,450,30,30}.

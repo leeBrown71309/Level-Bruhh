@@ -1,0 +1,163 @@
+# RÔLE
+Tu es un développeur de jeux vidéo expert en prototypes HTML5 Canvas / JavaScript Vanilla.
+
+# OBJECTIF
+Crée un jeu de plateforme 2D « troll » complet, dans UN SEUL fichier index.html (HTML + CSS + JS inline),
+inspiré du style "Level Devil". Gameplay fluide et réactif ; la difficulté/injustice vient UNIQUEMENT des
+trolls (faux éléments d'interface, fausses règles), JAMAIS d'un input volontairement dégradé. Réapparition
+instantanée après la mort. Le fil rouge est : « l'interface ment ».
+
+# 0. CONTRAINTES TECHNIQUES GLOBALES (NON NÉGOCIABLES)
+
+## Canvas & coordonnées
+- Canvas de 960×540 px, NON responsive. La taille CSS == attributs width/height (aucune mise à l'échelle).
+- Repère (0,0) en haut à gauche, axe Y vers le bas. Chaque niveau tient dans cet écran fixe (pas de scroll/caméra).
+
+## Boucle & timing (physique déterministe)
+- requestAnimationFrame + PAS DE TEMPS FIXE 60 FPS via accumulateur (FIXED_DT = 1000/60). La physique doit
+  être identique en 60 Hz et 144 Hz.
+
+## Constantes de physique (à utiliser telles quelles)
+    const GRAVITY    = 0.8;     // px/step^2
+    const MOVE_ACCEL = 0.9;
+    const MAX_VX     = 5;       // px/step
+    const FRICTION   = 0.82;    // au sol
+    const JUMP_FORCE = -14;     // vy au saut
+    const MAX_FALL   = 16;      // clamp chute (évite le tunneling)
+- Portée dérivée (à respecter pour le level design), en intégration discrète 60 FPS :
+  hauteur de saut max ≈ 116 px (≈ 122 px en continu) ; portée horizontale max ≈ 170 px.
+  => Tout trou à franchir ≤ 120 px ; tout obstacle à enjamber ≤ 90 px.
+
+## Entrées
+- Écoute le clavier sur window (keydown/keyup) avec un objet `keys`. preventDefault sur les flèches et Espace
+  (évite le scroll de page). Déplacement 100 % clavier : Gauche/Droite ou Q/D ; saut = Espace ou Flèche Haut.
+- La souris ne sert QUE pour les hitbox d'UI dessinées (niveaux 1 et 4). Conversion clic→canvas OBLIGATOIRE :
+      const r = canvas.getBoundingClientRect();
+      const mx = (e.clientX - r.left) * (canvas.width  / r.width);
+      const my = (e.clientY - r.top ) * (canvas.height / r.height);
+- Focus : les écouteurs clavier sont sur window et restent actifs quel que soit le focus DOM. Un clic sur une
+  hitbox dessinée ne modifie JAMAIS l'objet `keys`. Empêche la sélection de texte et le menu contextuel sur le canvas.
+
+## Modèle de données d'entité (drapeaux explicites)
+- Chaque entité : { x, y, w, h, type, solid, lethal, visible }.
+  Le moteur de collision est GÉNÉRIQUE et respecte ces drapeaux :
+  - solid:true  => collision AABB qui bloque le joueur.
+  - lethal:true => contact AABB = mort.
+  - visible:true mais solid:false => dessinée mais TRAVERSABLE (illusion).
+
+## Format de données de niveau (tableau, pas de code ad hoc)
+    levels = [ { id, spawn:{x,y}, goal:{x,y,w,h}, platforms:[...], spikes:[...],
+                 decorations:[...], ui:[...], special:{...} }, ... ]
+- spawn ne doit JAMAIS chevaucher une entité lethal.
+
+## Bornage du joueur
+- Borne la position du joueur dans x ∈ [0, 930] (canvas 960 − largeur 30) : il ne sort jamais de l'écran
+  (indispensable au N3 où l'on recule pour attirer l'étoile).
+
+## Cycle de mort & états
+- Mort => incrémente un compteur de morts GLOBAL, puis loadLevel(currentLevel) qui RÉINITIALISE TOUT l'état
+  dynamique du niveau (position de l'étoile, pop-up rouverte, vélocités, drapeaux de troll) et replace le
+  joueur au spawn. Respawn immédiat ; flash rouge ≈ 80 ms autorisé mais sans pause de gameplay.
+- Machine d'état : PLAYING -> (objectif touché) currentLevel+1 -> loadLevel ; après le niveau 5 => état WON.
+  Borne l'index (jamais d'accès hors tableau).
+- WON : écran de fin affichant un message ironique + total de morts + bouton « Rejouer » (currentLevel=1,
+  morts=0, recharge le niveau 1).
+
+## UI hors-canvas
+- Bouton HTML <button> « Reset » hors du canvas : remet currentLevel=1, morts=0, recharge le niveau 1.
+- Toggle « Muet » (son) et toggle « Réduire les effets » (désactive flash/screenshake) en HTML hors-canvas.
+
+## Feedback (rend le jeu « drôle », pas seulement frustrant)
+- Mort : explosion de particules du carré, flash rouge plein écran, léger screenshake, son court WebAudio
+  (oscillateur, AUCUN asset externe). Validation de niveau : petit son aigu + flash de validation.
+- Messages taquins contextuels à la mort (variant selon le troll), affichés brièvement.
+
+## Indices progressifs (« injuste mais juste »)
+- Compteur de TENTATIVES par niveau. Seuil par défaut = 3 échecs => afficher un indice discret en bas d'écran
+  (voir indices par niveau ci-dessous). Un niveau peut surcharger ce seuil (le N1 le fait, comme tutoriel).
+  La surprise initiale est préservée ; personne ne reste bloqué.
+
+## Rendu, palette & accessibilité
+- Style rétro/minimaliste. Palette en constantes :
+  fond #F5F5F0 ; joueur #2D7DD2 ; objectif #F4C20D ; pics #E63946 ; sol/solide #1B1B1B ;
+  texte HUD #888 (monospace).
+- Daltonisme : chaque type d'objet est distinguable par la FORME, pas seulement la couleur (pics = triangles,
+  joueur/objectif = carrés de couleurs très contrastées). Contraste suffisant joueur/objectif/fond.
+- Le jeu doit rester jouable sans le son.
+- Compteur de morts affiché discrètement en haut à gauche (monospace, ~14 px, gris).
+
+# 1. MÉCANIQUES DE BASE
+- Joueur : carré bleu 30×30. Objectif : champ `goal {x,y,w,h}` de 30×30, rendu comme un CARRÉ JAUNE dans
+  tous les niveaux SAUF le N3 où il est rendu comme une ÉTOILE mobile (même champ `goal`, animé). Le contact
+  joueur↔goal passe au niveau suivant.
+- Obstacles : blocs (sol/plateformes) solides ; pics rouges = lethal.
+- Collisions AABB. Évalue les collisions ET la validation de l'objectif APRÈS la mise à jour des positions, à
+  chaque step de physique fixe. Pour les objets rapides (étoile du N3, chute), plafonne les vitesses (MAX_FALL)
+  ET ajoute un test de proximité (distance < 24 px) avec le goal afin d'éviter le tunneling.
+
+# 2. DONNÉES DES 5 NIVEAUX (coordonnées exactes, sol = y 480→540)
+
+## Niveau 1 — Le Faux Chargement  (thème UI : tutoriel de la règle « ce que tu vois n'est pas solide »)
+- spawn {60,450}. goal {895,450,30,30}. platforms : sol plein {0,480,960,60} solid.
+- decorations : panneau de chargement {380,250,230,230} (descend jusqu'au sol) avec texte "CHARGEMENT… 99%".
+- ui : bouton "PASSER LE CHARGEMENT" rect {405,360,180,46}, solid:false.
+  Piège : (a) CLIC souris dans ce rect = mort ; (b) ATTERRIR dessus par le haut (feet sur y=360, vy>0) = mort.
+  Sûr : marcher HORIZONTALEMENT à travers le panneau/texte (aucune collision solide) jusqu'à l'objectif.
+- Tutoriel généreux (override du seuil global) : après 2 s d'inactivité OU 2 échecs, indice « Avance… ne fais
+  pas confiance à l'écran. » Au contact horizontal du panneau, il scintille légèrement (signale non-solide).
+
+## Niveau 2 — Le Panneau Menteur  (thème UI : texte d'interface mensonger)
+- spawn {60,450}. goal {895,450,30,30}.
+- platforms : sol gauche {0,480,430,60} solid ; sol droite {530,480,430,60} solid.
+- spikes : {430,500,100,40} lethal (trou de 100 px, < 120 px => franchissable au saut avec élan).
+- decorations : panneau {330,380,170,70} "ATTENTION : Commandes inversées !".
+- Vérité : les commandes restent NORMALES. Solution : ignorer le panneau, courir et sauter le trou.
+- Indice après 3 échecs : « Et si le panneau mentait ? »
+
+## Niveau 3 — L'Étoile Fuyarde  (règle DÉTERMINISTE, étoile TOUJOURS à l'écran)
+- spawn {60,450}. ground plein {0,480,960,60} solid. goal initial {820,450,30,30}, rendu en ÉTOILE et mobile.
+- Règle exacte, par step :
+  - si distance(joueur,étoile) < 150 ET joueur.vx > 0  => étoile.vx = +7  (fuit à droite)
+  - sinon si joueur.vx < 0                              => étoile.vx = -9  (revient vers la gauche)
+  - sinon                                               => étoile.vx *= 0.8 (s'arrête)
+  - CLAMP de étoile.x dans [0, 900] : elle ne sort JAMAIS de l'écran. (Borne gauche = 0, et NON 40, sinon
+    l'étoile s'arrête à ~40 px du joueur collé au mur gauche => zone morte qui rend le niveau ingagnable.)
+- Validation : AABB joueur↔étoile OU distance < 24 px (anti-tunneling).
+- Quand elle fuit : petit texte taquin « tu ne m'auras pas ! ». Indice après 3 échecs : « Et si tu reculais ? »
+
+## Niveau 4 — La Fausse Pop-up  (thème UI : le X tue, « Accepter » sauve)
+- spawn {60,450}. ground plein {0,480,960,60} solid. goal {895,450,30,30}.
+- Pop-up DESSINÉE dans le canvas (cohérent avec le mapping souris), style "ERREUR 404" :
+  fenêtre {280,110,400,300} ; croix "X" rect {648,118,24,24} ; bouton "Accepter l'arnaque" {380,350,200,44}.
+- special : { popupBlocksInput:true } => tant que la pop-up est ouverte, TOUTES les entrées clavier du joueur
+  sont ignorées (aucun déplacement, aucun saut) ; SEULS les clics souris agissent. Rendu : pop-up au PREMIER PLAN.
+  - CLIC dans le rect de la croix "X" = mort instantanée (+ flash rouge, « marteau » purement cosmétique).
+  - CLIC dans le rect du bouton « Accepter l'arnaque » = la pop-up disparaît, le clavier est réactivé, chemin
+    libre vers l'objectif.
+- Indice après 3 échecs : « La croix… c'est un piège. Accepte. »
+
+## Niveau 5 — L'Illusion d'Optique  (drapeaux de collision inversés, mais avec TELLS justes)
+- spawn {60,450}. goal {880,450,30,30}.
+- platforms : sol gauche {0,480,330,60} solid ; vrai sol droite {430,480,530,60} solid.
+- decorations : FAUX sol {330,480,100,60} visible, solid:false, dessiné légèrement plus clair (#2E2E2E) et
+  SANS liseré supérieur (tell subtil) ; il cache des pics en dessous.
+- spikes : {330,500,100,40} lethal (sous le faux sol).
+- decorations : grand mur noir {600,120,70,360} visible, solid:false, dessiné en noir LÉGÈREMENT translucide
+  (alpha ~0.85), purement décoratif, avec un léger scintillement/oscillation optionnel (tell « premier plan »).
+- Solution : sauter PAR-DESSUS le faux sol (trou effectif de 100 px : appel depuis x≈330, atterrissage x≈430),
+  puis TRAVERSER le mur noir (sans collision) jusqu'à l'objectif.
+- Indice après 3 échecs : « Tout n'est pas solide ici… »
+
+# 3. CRITÈRES D'ACCEPTATION (le code doit les satisfaire)
+1. Le jeu démarre sans erreur console et s'affiche dans le canvas 960×540.
+2. Chaque niveau est FRANCHISSABLE via sa solution décrite, avec les constantes de physique fournies.
+3. Chaque piège tue effectivement (clic croix N4, atterrissage/clic bouton N1, faux sol N5, trou N2).
+4. Le N3 est toujours gagnable : l'étoile ne quitte jamais l'écran et le recul la fait revenir.
+5. Le compteur de morts global s'incrémente à chaque mort ; le respawn est immédiat au spawn du niveau.
+6. La mort réinitialise complètement l'état du niveau (étoile, pop-up, etc.).
+7. Terminer le niveau 5 affiche l'écran de victoire avec le total de morts.
+8. Le bouton Reset relance proprement au niveau 1 ; les toggles son/effets fonctionnent.
+
+# 4. LIVRABLE
+Donne le code COMPLET d'index.html, fonctionnel, sans aucun placeholder ni commentaire « à implémenter
+plus tard ». Tout (HTML, CSS, JS) dans ce seul fichier.

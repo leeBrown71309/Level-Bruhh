@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>The UI Is Lying — Troll Platformer</title>
+<style>
+  :root {
+    --bg-page: #0e0e10;
+    --bg-canvas: #f5f5f0;
+    --solid: #1b1b1b;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg-page);
+    color: #ccc;
+    font-family: "Courier New", monospace;
+  }
+  .app {
+    min-height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+  }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    width: 960px;
+    max-width: 100%;
+    font-size: 13px;
+  }
+  .toolbar h1 {
+    font-size: 15px;
+    margin: 0;
+    letter-spacing: 1px;
+    color: #f4c20d;
+    flex: 1;
+  }
+  .toolbar label { cursor: pointer; user-select: none; }
+  .toolbar button {
+    font-family: inherit;
+    font-size: 13px;
+    padding: 6px 14px;
+    background: #1b1b1b;
+    color: #f5f5f0;
+    border: 1px solid #444;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .toolbar button:hover { background: #2a2a2a; }
+  /* Canvas: CSS size MUST equal the width/height attributes (no scaling),
+     so the mouse->canvas mapping ratio stays at 1. */
+  canvas {
+    width: 960px;
+    height: 540px;
+    background: var(--bg-canvas);
+    border: 2px solid #000;
+    display: block;
+    /* Prevent accidental text selection / highlight while clicking traps. */
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  .hint-controls {
+    width: 960px;
+    max-width: 100%;
+    font-size: 12px;
+    color: #777;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="toolbar">
+    <h1>THE UI IS LYING</h1>
+    <label><input type="checkbox" id="muteToggle" /> Muet</label>
+    <label><input type="checkbox" id="reduceToggle" /> Réduire les effets</label>
+    <button id="resetBtn">Reset</button>
+  </div>
+  <canvas id="game" width="960" height="540"></canvas>
+  <div class="hint-controls">
+    Déplacement : ←/→ ou Q/D &nbsp;•&nbsp; Saut : Espace ou ↑ &nbsp;•&nbsp; Souris : clic sur les éléments d'interface
+  </div>
+</div>
+
+<script>
+"use strict";
+(function () {
+  /* ------------------------------------------------------------------ *
+   * Constants
+   * ------------------------------------------------------------------ */
+  const VIEW_W = 960;
+  const VIEW_H = 540;
+
+  // Physics (used as-is; tuned so every required jump clears a 100px gap).
+  const GRAVITY = 0.8;     // px/step^2
+  const MOVE_ACCEL = 0.9;
+  const MAX_VX = 5;        // px/step
+  const FRICTION = 0.82;   // ground damping when no input
+  const JUMP_FORCE = -14;  // initial vertical velocity on jump
+  const MAX_FALL = 16;     // clamp fall speed (prevents tunneling through spikes)
+
+  const FIXED_DT = 1000 / 60; // fixed physics step (deterministic across refresh rates)
+
+  const PLAYER_SIZE = 30;
+  const GOAL_VALIDATE_DIST = 24; // proximity validation (anti-tunneling for the moving star)
+  const JUMP_BUFFER_FRAMES = 6;  // forgiving "press just before landing" window (no auto-bounce)
+  const REPLAY_BTN = { x: 960 / 2 - 90, y: 396, w: 180, h: 46 }; // WON-screen "Rejouer" hitbox
+
+  const COLORS = {
+    bg: "#F5F5F0",
+    player: "#2D7DD2",
+    goal: "#F4C20D",
+    spike: "#E63946",
+    solid: "#1B1B1B",
+    fake: "#2E2E2E",
+    hud: "#888888",
+    text: "#1B1B1B"
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Level definitions (static geometry; dynamic state is rebuilt on load)
+   * Coordinates follow the spec. Ground baseline: y 480 -> 540.
+   * Entity flags: solid (blocks), lethal (kills), visible (drawn).
+   * ------------------------------------------------------------------ */
+  const LEVEL_DEFS = [
+    {
+      name: "Le Faux Chargement",
+      spawn: { x: 60, y: 450 },
+      goal: { x: 895, y: 450, w: 30, h: 30 },
+      platforms: [{ x: 0, y: 480, w: 960, h: 60, solid: true }],
+      spikes: [],
+      decorations: [{ type: "loading", x: 380, y: 250, w: 230, h: 230 }],
+      ui: [{ type: "button", x: 405, y: 360, w: 180, h: 46, label: "PASSER LE CHARGEMENT", lethalClick: true, lethalTop: true }],
+      idleHint: "Avance… ne fais pas confiance à l'écran.",
+      taunt: "Tu as cru au bouton ? 😏"
+    },
+    {
+      name: "Le Panneau Menteur",
+      spawn: { x: 60, y: 450 },
+      goal: { x: 895, y: 450, w: 30, h: 30 },
+      platforms: [
+        { x: 0, y: 480, w: 430, h: 60, solid: true },
+        { x: 530, y: 480, w: 430, h: 60, solid: true }
+      ],
+      spikes: [{ x: 430, y: 500, w: 100, h: 40, lethal: true }],
+      decorations: [{ type: "sign", x: 330, y: 380, w: 170, h: 70, text: "ATTENTION :\nCommandes inversées !" }],
+      ui: [],
+      hint: "Et si le panneau mentait ?",
+      hintThreshold: 3,
+      taunt: "Le panneau a menti. 🤥"
+    },
+    {
+      name: "L'Étoile Fuyarde",
+      spawn: { x: 60, y: 450 },
+      goal: { x: 820, y: 450, w: 30, h: 30, star: true },
+      platforms: [{ x: 0, y: 480, w: 960, h: 60, solid: true }],
+      spikes: [],
+      decorations: [],
+      ui: [],
+      special: { fleeingStar: true },
+      hint: "Et si tu reculais ?",
+      hintThreshold: 3,
+      taunt: "Elle est plus maligne que toi. ⭐"
+    },
+    {
+      name: "La Fausse Pop-up",
+      spawn: { x: 60, y: 450 },
+      goal: { x: 895, y: 450, w: 30, h: 30 },
+      platforms: [{ x: 0, y: 480, w: 960, h: 60, solid: true }],
+      spikes: [],
+      decorations: [],
+      ui: [],
+      special: {
+        popup: {
+          win: { x: 280, y: 110, w: 400, h: 300 },
+          close: { x: 648, y: 118, w: 24, h: 24 },
+          accept: { x: 380, y: 350, w: 200, h: 44 }
+        }
+      },
+      hint: "La croix… c'est un piège. Accepte.",
+      hintThreshold: 3,
+      taunt: "Le marteau t'a eu. 🔨"
+    },
+    {
+      name: "L'Illusion d'Optique",
+      spawn: { x: 60, y: 450 },
+      goal: { x: 880, y: 450, w: 30, h: 30 },
+      platforms: [
+        { x: 0, y: 480, w: 330, h: 60, solid: true },
+        { x: 430, y: 480, w: 530, h: 60, solid: true }
+      ],
+      spikes: [{ x: 330, y: 500, w: 100, h: 40, lethal: true }],
+      decorations: [
+        { type: "fakefloor", x: 330, y: 480, w: 100, h: 60 },
+        { type: "wall", x: 600, y: 120, w: 70, h: 360, foreground: true }
+      ],
+      ui: [],
+      hint: "Tout n'est pas solide ici…",
+      hintThreshold: 3,
+      taunt: "Rien n'est ce qu'il paraît. 👻"
+    }
+  ];
+
+  // Normalize every entity to carry the explicit {type, solid, lethal, visible} flags
+  // from the spec's entity model. Defaults match the engine's falsy semantics, so behavior
+  // is unchanged — this only makes the data contract explicit and self-documenting.
+  (function normalizeEntities() {
+    for (const def of LEVEL_DEFS) {
+      (def.platforms || []).forEach(function (e) {
+        e.type = e.type || "platform"; e.solid = e.solid !== false; e.lethal = !!e.lethal; e.visible = e.visible !== false;
+      });
+      (def.spikes || []).forEach(function (e) {
+        e.type = e.type || "spike"; e.solid = !!e.solid; e.lethal = e.lethal !== false; e.visible = e.visible !== false;
+      });
+      (def.decorations || []).forEach(function (e) {
+        e.solid = !!e.solid; e.lethal = !!e.lethal; e.visible = e.visible !== false;
+      });
+      (def.ui || []).forEach(function (e) {
+        e.type = e.type || "ui"; e.solid = !!e.solid; e.lethal = !!e.lethal; e.visible = e.visible !== false;
+      });
+    }
+  })();
+
+  /* ------------------------------------------------------------------ *
+   * Runtime state
+   * ------------------------------------------------------------------ */
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  let state = "PLAYING"; // PLAYING | WON
+  let currentLevel = 0;
+  let deaths = 0;
+  let attempts = 0; // failures on the current level (reset when entering a level)
+
+  let level = null;   // runtime view of the active level definition
+  let player = null;
+  let starVx = 0;
+  let popupOpen = false;
+  let inputLocked = false;
+  let prevJump = false; // previous-frame jump key state, for rising-edge detection
+  let jumpBuffer = 0;   // frames remaining in which a buffered jump press can fire
+
+  let particles = [];
+  let flashTimer = 0, flashDur = 1, flashColor = COLORS.spike;
+  let shakeTimer = 0;
+  let tauntTimer = 0, tauntText = "";
+  let idleTimer = 0; // ms since the player last pressed a movement key (N1 tutorial)
+
+  const keys = Object.create(null);
+  let muted = false;
+  let reduceEffects = false;
+
+  /* ------------------------------------------------------------------ *
+   * Geometry helpers
+   * ------------------------------------------------------------------ */
+  function aabb(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+  function pointIn(px, py, r) {
+    return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+  }
+  function clamp(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+  function centerDist(a, b) {
+    const dx = (a.x + a.w / 2) - (b.x + b.w / 2);
+    const dy = (a.y + a.h / 2) - (b.y + b.h / 2);
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Audio (WebAudio, no external assets). Created lazily on first gesture.
+   * ------------------------------------------------------------------ */
+  let actx = null;
+  function ensureAudio() {
+    if (!actx) {
+      try {
+        actx = new (window.AudioContext || window.webkitAudioContext)();
+      } catch (e) {
+        actx = null;
+      }
+    }
+    if (actx && actx.state === "suspended") {
+      actx.resume();
+    }
+    return actx;
+  }
+  function beep(freq, durMs, type, vol) {
+    if (muted) return;
+    const a = ensureAudio();
+    if (!a) return;
+    const osc = a.createOscillator();
+    const gain = a.createGain();
+    osc.type = type || "square";
+    osc.frequency.value = freq;
+    const v = vol == null ? 0.07 : vol;
+    osc.connect(gain);
+    gain.connect(a.destination);
+    const t = a.currentTime;
+    gain.gain.setValueAtTime(v, t);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + durMs / 1000);
+    osc.start(t);
+    osc.stop(t + durMs / 1000);
+  }
+  function soundDeath() {
+    beep(160, 90, "square");
+    setTimeout(function () { beep(90, 150, "square"); }, 55);
+  }
+  function soundLevelClear() {
+    beep(520, 70, "square");
+    setTimeout(function () { beep(720, 120, "square"); }, 75);
+  }
+  function soundVictory() {
+    [523, 659, 784, 1046].forEach(function (f, i) {
+      setTimeout(function () { beep(f, 170, "triangle", 0.06); }, i * 120);
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Effects
+   * ------------------------------------------------------------------ */
+  function spawnParticles(cx, cy) {
+    if (reduceEffects) return;
+    for (let i = 0; i < 16; i++) {
+      const ang = (Math.PI * 2 * i) / 16 + Math.random() * 0.4;
+      const spd = 2 + Math.random() * 4;
+      particles.push({
+        x: cx, y: cy,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 2,
+        life: 420, maxLife: 420
+      });
+    }
+  }
+  function triggerFlash(color, durMs) {
+    if (reduceEffects) return;
+    flashColor = color;
+    flashDur = durMs;
+    flashTimer = durMs;
+  }
+  function triggerShake(durMs) {
+    if (reduceEffects) return;
+    shakeTimer = durMs;
+  }
+  function showTaunt(text) {
+    tauntText = text;
+    tauntTimer = 1400;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Level lifecycle
+   * ------------------------------------------------------------------ */
+  function enterLevel(index) {
+    currentLevel = clamp(index, 0, LEVEL_DEFS.length - 1);
+    attempts = 0;
+    loadLevel();
+  }
+
+  // Rebuild all dynamic state for the current level (called on enter AND on death).
+  function loadLevel() {
+    const def = LEVEL_DEFS[currentLevel];
+    level = {
+      def: def,
+      name: def.name,
+      platforms: def.platforms,
+      spikes: def.spikes || [],
+      decorations: def.decorations || [],
+      ui: def.ui || [],
+      goal: { x: def.goal.x, y: def.goal.y, w: def.goal.w, h: def.goal.h, star: !!def.goal.star },
+      special: def.special || {},
+      hint: def.hint || null,
+      idleHint: def.idleHint || null,
+      hintThreshold: def.hintThreshold || 3,
+      taunt: def.taunt || "Raté !"
+    };
+    player = { x: def.spawn.x, y: def.spawn.y, w: PLAYER_SIZE, h: PLAYER_SIZE, vx: 0, vy: 0, onGround: false };
+    starVx = 0;
+    popupOpen = !!level.special.popup;
+    inputLocked = popupOpen;
+    particles = [];
+    idleTimer = 0;
+    prevJump = false;
+    jumpBuffer = 0;
+  }
+
+  function die() {
+    deaths++;
+    attempts++;
+    spawnParticles(player.x + player.w / 2, player.y + player.h / 2);
+    triggerFlash(COLORS.spike, 120);
+    triggerShake(180);
+    soundDeath();
+    showTaunt(level.taunt);
+    loadLevel(); // keeps `attempts`, resets all level dynamic state
+  }
+
+  function completeLevel() {
+    triggerFlash("#7CFC00", 90);
+    soundLevelClear();
+    if (currentLevel >= LEVEL_DEFS.length - 1) {
+      state = "WON";
+      soundVictory();
+    } else {
+      enterLevel(currentLevel + 1);
+    }
+  }
+
+  function restartGame() {
+    deaths = 0;
+    state = "PLAYING";
+    // Clear any residual effect timers so a flash/shake from before the reset
+    // (e.g. the green flash queued right before the WON screen) doesn't bleed onto level 1.
+    flashTimer = 0;
+    shakeTimer = 0;
+    tauntTimer = 0;
+    particles = [];
+    enterLevel(0);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Input
+   * ------------------------------------------------------------------ */
+  const LEFT_KEYS = ["ArrowLeft", "KeyA", "KeyQ"];
+  const RIGHT_KEYS = ["ArrowRight", "KeyD"];
+  const JUMP_KEYS = ["Space", "ArrowUp", "KeyW", "KeyZ"];
+  const PREVENT_KEYS = ["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+
+  function anyKey(list) {
+    for (let i = 0; i < list.length; i++) {
+      if (keys[list[i]]) return true;
+    }
+    return false;
+  }
+
+  // Keyboard listeners on window: independent of DOM focus.
+  window.addEventListener("keydown", function (e) {
+    if (PREVENT_KEYS.indexOf(e.code) !== -1) e.preventDefault();
+    ensureAudio();
+    if (state === "WON" && (e.code === "Enter" || e.code === "Space")) {
+      restartGame();
+      return;
+    }
+    keys[e.code] = true;
+  });
+  window.addEventListener("keyup", function (e) {
+    keys[e.code] = false;
+  });
+
+  // Mouse: only used for drawn UI hitboxes. Never mutates `keys`.
+  canvas.addEventListener("click", function (e) {
+    const r = canvas.getBoundingClientRect();
+    const mx = (e.clientX - r.left) * (canvas.width / r.width);
+    const my = (e.clientY - r.top) * (canvas.height / r.height);
+    ensureAudio();
+
+    if (state === "WON") {
+      restartGame();
+      return;
+    }
+    // Popup is modal: only its hitboxes respond while open.
+    if (popupOpen) {
+      const p = level.special.popup;
+      if (pointIn(mx, my, p.close)) { die(); return; }
+      if (pointIn(mx, my, p.accept)) {
+        popupOpen = false;
+        inputLocked = false;
+        beep(440, 60, "square");
+        return;
+      }
+      return;
+    }
+    // Trap buttons drawn in the canvas (N1).
+    for (let i = 0; i < level.ui.length; i++) {
+      const u = level.ui[i];
+      if (u.lethalClick && pointIn(mx, my, u)) { die(); return; }
+    }
+  });
+  canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+  canvas.addEventListener("selectstart", function (e) { e.preventDefault(); });
+
+  document.getElementById("resetBtn").addEventListener("click", function () {
+    restartGame();
+  });
+  document.getElementById("muteToggle").addEventListener("change", function (e) {
+    muted = e.target.checked;
+  });
+  document.getElementById("reduceToggle").addEventListener("change", function (e) {
+    reduceEffects = e.target.checked;
+  });
+
+  /* ------------------------------------------------------------------ *
+   * Physics & update (fixed timestep)
+   * ------------------------------------------------------------------ */
+  function resolveAxis(axis) {
+    const solids = level.platforms;
+    for (let i = 0; i < solids.length; i++) {
+      const s = solids[i];
+      if (!s.solid) continue;
+      if (!aabb(player, s)) continue;
+      if (axis === "x") {
+        if (player.vx > 0) player.x = s.x - player.w;
+        else if (player.vx < 0) player.x = s.x + s.w;
+        player.vx = 0;
+      } else {
+        if (player.vy > 0) {
+          player.y = s.y - player.h;
+          player.onGround = true;
+        } else if (player.vy < 0) {
+          player.y = s.y + s.h;
+        }
+        player.vy = 0;
+      }
+    }
+  }
+
+  function update() {
+    if (state !== "PLAYING") return;
+
+    // --- Input -> velocity ---
+    const left = anyKey(LEFT_KEYS);
+    const right = anyKey(RIGHT_KEYS);
+    const jump = anyKey(JUMP_KEYS);
+
+    if (!left && !right && !jump) idleTimer += FIXED_DT;
+    else idleTimer = 0;
+
+    // Rising-edge jump with a short buffer: one key press = one jump (no auto-bounce
+    // when the key is held), but a press made just before landing still registers.
+    const jumpEdge = jump && !prevJump;
+    prevJump = jump;
+    if (jumpEdge) jumpBuffer = JUMP_BUFFER_FRAMES;
+    else if (jumpBuffer > 0) jumpBuffer--;
+
+    if (!inputLocked) {
+      const dir = (right ? 1 : 0) - (left ? 1 : 0);
+      if (dir !== 0) {
+        player.vx = clamp(player.vx + dir * MOVE_ACCEL, -MAX_VX, MAX_VX);
+      } else {
+        player.vx *= FRICTION;
+        if (Math.abs(player.vx) < 0.05) player.vx = 0;
+      }
+      if (jumpBuffer > 0 && player.onGround) {
+        player.vy = JUMP_FORCE;
+        player.onGround = false;
+        jumpBuffer = 0;
+      }
+    } else {
+      // Frozen by a modal popup: settle horizontal motion, no movement/jump.
+      jumpBuffer = 0;
+      player.vx *= FRICTION;
+      if (Math.abs(player.vx) < 0.05) player.vx = 0;
+    }
+
+    // --- Gravity ---
+    player.vy = Math.min(player.vy + GRAVITY, MAX_FALL);
+
+    // --- Integrate + resolve (x then y) ---
+    player.onGround = false;
+    player.x += player.vx;
+    resolveAxis("x");
+    player.y += player.vy;
+    resolveAxis("y");
+
+    // Keep the player on screen (essential for N3's "walk backwards" trick).
+    player.x = clamp(player.x, 0, VIEW_W - player.w);
+
+    // --- Level-specific trap logic ---
+    // N1: landing on top of the trap button is lethal — but ONLY a real top landing
+    // (feet crossing the button's top edge while falling), not a lateral brush in mid-air.
+    for (let i = 0; i < level.ui.length; i++) {
+      const u = level.ui[i];
+      if (u.lethalTop && aabb(player, u) && player.vy > 0 &&
+          (player.y + player.h - player.vy) <= u.y + 1) {
+        die();
+        return;
+      }
+    }
+
+    // N3: the fleeing star reacts to the player's horizontal velocity.
+    if (level.special.fleeingStar) {
+      const g = level.goal;
+      const dist = centerDist(player, g); // euclidean, per spec "distance(joueur,étoile)"
+      if (dist < 150 && player.vx > 0) {
+        starVx = 7;
+        // Teasing feedback while it flees (re-armed only once the previous taunt has faded).
+        if (tauntTimer <= 0) showTaunt("Tu ne m'auras pas !");
+      } else if (player.vx < 0) {
+        starVx = -9;
+      } else {
+        starVx *= 0.8;
+      }
+      // Left bound is 0 (not 40) so the chasing star can actually reach a player
+      // pinned against the left wall; otherwise a ~40px dead zone makes N3 unwinnable.
+      g.x = clamp(g.x + starVx, 0, 900);
+    }
+
+    // --- Lethal contact (spikes) ---
+    for (let i = 0; i < level.spikes.length; i++) {
+      if (level.spikes[i].lethal && aabb(player, level.spikes[i])) {
+        die();
+        return;
+      }
+    }
+    // Safety net: fell out of the world.
+    if (player.y > VIEW_H + 80) {
+      die();
+      return;
+    }
+
+    // --- Goal validation (after positions are updated) ---
+    const g = level.goal;
+    if (aabb(player, g) || centerDist(player, g) < GOAL_VALIDATE_DIST) {
+      completeLevel();
+      return;
+    }
+
+    // --- Timers ---
+    stepEffects(FIXED_DT);
+  }
+
+  function stepEffects(dt) {
+    if (flashTimer > 0) flashTimer = Math.max(0, flashTimer - dt);
+    if (shakeTimer > 0) shakeTimer = Math.max(0, shakeTimer - dt);
+    if (tauntTimer > 0) tauntTimer = Math.max(0, tauntTimer - dt);
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.3;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Rendering
+   * ------------------------------------------------------------------ */
+  function drawSpikes(s) {
+    ctx.fillStyle = COLORS.spike;
+    const count = Math.max(1, Math.floor(s.w / 20));
+    const step = s.w / count;
+    const baseY = s.y + s.h;
+    for (let i = 0; i < count; i++) {
+      const x0 = s.x + i * step;
+      ctx.beginPath();
+      ctx.moveTo(x0, baseY);
+      ctx.lineTo(x0 + step / 2, s.y);
+      ctx.lineTo(x0 + step, baseY);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  function drawStar(cx, cy, r) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const ang = (Math.PI / 5) * i - Math.PI / 2;
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      const x = cx + Math.cos(ang) * rad;
+      const y = cy + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawPlatform(p) {
+    ctx.fillStyle = COLORS.solid;
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    // Subtle top "liseré" — a tell that real ground has and the fake floor lacks.
+    ctx.fillStyle = "#333333";
+    ctx.fillRect(p.x, p.y, p.w, 2);
+  }
+
+  function drawDecoration(d) {
+    if (d.type === "fakefloor") {
+      // Looks like ground but: (1) lighter body, (2) a faint shimmer hinting "not solid",
+      // (3) a DARK recessed top edge — the opposite of real ground's lighter top liseré.
+      const pulse = reduceEffects ? 1 : 0.92 + 0.08 * Math.sin(performance.now() / 240);
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = "#343434";
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.restore();
+      ctx.fillStyle = "#101010";
+      ctx.fillRect(d.x, d.y, d.w, 2);
+      return;
+    }
+    if (d.type === "wall") {
+      // Foreground illusion: drawn translucent so the player is faintly visible through it.
+      const shimmer = reduceEffects ? 0.85 : 0.82 + 0.06 * Math.sin(performance.now() / 220);
+      ctx.save();
+      ctx.globalAlpha = shimmer;
+      ctx.fillStyle = "#0d0d0d";
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.restore();
+      return;
+    }
+    if (d.type === "sign") {
+      ctx.fillStyle = "#caa46a";
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.strokeStyle = "#6b4f2a";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(d.x, d.y, d.w, d.h);
+      ctx.fillStyle = "#3a2a12";
+      ctx.font = "bold 13px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      const lines = d.text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        ctx.fillText(lines[i], d.x + d.w / 2, d.y + 26 + i * 18);
+      }
+      ctx.textAlign = "left";
+      return;
+    }
+    if (d.type === "loading") {
+      const touching = player && aabb(player, d);
+      ctx.save();
+      // Flicker slightly when the player walks through it (signals: not solid).
+      ctx.globalAlpha = touching && !reduceEffects ? 0.7 + 0.25 * Math.sin(performance.now() / 60) : 1;
+      ctx.fillStyle = "#e7e7e2";
+      ctx.fillRect(d.x, d.y, d.w, d.h);
+      ctx.strokeStyle = "#1b1b1b";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(d.x, d.y, d.w, d.h);
+      // Title bar
+      ctx.fillStyle = "#2D7DD2";
+      ctx.fillRect(d.x, d.y, d.w, 26);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 12px 'Courier New', monospace";
+      ctx.textAlign = "left";
+      ctx.fillText("CHARGEMENT…", d.x + 8, d.y + 18);
+      // Progress bar stuck at 99%
+      const barX = d.x + 20, barY = d.y + 70, barW = d.w - 40, barH = 22;
+      ctx.fillStyle = "#cfcfca";
+      ctx.fillRect(barX, barY, barW, barH);
+      ctx.fillStyle = "#3aa655";
+      ctx.fillRect(barX, barY, barW * 0.99, barH);
+      ctx.fillStyle = "#1b1b1b";
+      ctx.font = "bold 22px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("99%", d.x + d.w / 2, d.y + 130);
+      ctx.textAlign = "left";
+      ctx.restore();
+    }
+  }
+
+  function drawButton(u) {
+    ctx.fillStyle = "#c0392b";
+    ctx.fillRect(u.x, u.y, u.w, u.h);
+    ctx.strokeStyle = "#7b241c";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(u.x, u.y, u.w, u.h);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 12px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(u.label, u.x + u.w / 2, u.y + u.h / 2 + 4);
+    ctx.textAlign = "left";
+  }
+
+  function drawGoal(g) {
+    ctx.fillStyle = COLORS.goal;
+    if (g.star) {
+      drawStar(g.x + g.w / 2, g.y + g.h / 2, g.w / 2 + 3);
+      ctx.strokeStyle = "#b8860b";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    } else {
+      ctx.fillRect(g.x, g.y, g.w, g.h);
+      ctx.strokeStyle = "#b8860b";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(g.x, g.y, g.w, g.h);
+    }
+  }
+
+  function drawPlayer() {
+    ctx.fillStyle = COLORS.player;
+    ctx.fillRect(player.x, player.y, player.w, player.h);
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.fillRect(player.x + 6, player.y + 9, 5, 5);
+    ctx.fillRect(player.x + 19, player.y + 9, 5, 5);
+  }
+
+  function drawPopup(p) {
+    const w = p.win;
+    // Window body
+    ctx.fillStyle = "#c3c3c3";
+    ctx.fillRect(w.x, w.y, w.w, w.h);
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(w.x, w.y, w.w, w.h);
+    // Title bar
+    ctx.fillStyle = "#000080";
+    ctx.fillRect(w.x, w.y, w.w, 28);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 13px 'Courier New', monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("ERREUR 404", w.x + 10, w.y + 19);
+    // Close cross
+    const c = p.close;
+    ctx.fillStyle = "#e0e0e0";
+    ctx.fillRect(c.x, c.y, c.w, c.h);
+    ctx.strokeStyle = "#000";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(c.x, c.y, c.w, c.h);
+    ctx.strokeStyle = "#c0392b";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(c.x + 5, c.y + 5);
+    ctx.lineTo(c.x + c.w - 5, c.y + c.h - 5);
+    ctx.moveTo(c.x + c.w - 5, c.y + 5);
+    ctx.lineTo(c.x + 5, c.y + c.h - 5);
+    ctx.stroke();
+    // Message
+    ctx.fillStyle = "#1b1b1b";
+    ctx.font = "13px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("Votre ordinateur a peut-être un problème.", w.x + w.w / 2, w.y + 90);
+    ctx.fillText("Cliquez pour continuer.", w.x + w.w / 2, w.y + 112);
+    // Accept button
+    const b = p.accept;
+    ctx.fillStyle = "#3aa655";
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = "#1f5e30";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 14px 'Courier New', monospace";
+    ctx.fillText("Accepter l'arnaque", b.x + b.w / 2, b.y + b.h / 2 + 5);
+    ctx.textAlign = "left";
+  }
+
+  function drawHud() {
+    ctx.fillStyle = COLORS.hud;
+    ctx.font = "14px 'Courier New', monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("Morts: " + deaths, 14, 22);
+    ctx.fillText("Niveau " + (currentLevel + 1) + "/" + LEVEL_DEFS.length + " — " + level.name, 14, 40);
+  }
+
+  function drawHint() {
+    let text = null;
+    if (level.hint && attempts >= level.hintThreshold) text = level.hint;
+    else if (level.idleHint && (idleTimer > 2000 || attempts >= 2)) text = level.idleHint;
+    if (!text) return;
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.font = "italic 16px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(text, VIEW_W / 2, VIEW_H - 24);
+    ctx.textAlign = "left";
+  }
+
+  function drawTaunt() {
+    if (tauntTimer <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, tauntTimer / 400);
+    ctx.fillStyle = "#c0392b";
+    ctx.font = "bold 22px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(tauntText, VIEW_W / 2, 90);
+    ctx.restore();
+    ctx.textAlign = "left";
+  }
+
+  function drawParticles() {
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = COLORS.player;
+      ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+      ctx.restore();
+    }
+  }
+
+  function drawWonScreen() {
+    ctx.fillStyle = "rgba(10,10,12,0.92)";
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.fillStyle = "#f4c20d";
+    ctx.font = "bold 34px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("BRAVO !", VIEW_W / 2, 200);
+    ctx.fillStyle = "#f5f5f0";
+    ctx.font = "18px 'Courier New', monospace";
+    ctx.fillText("Tu as survécu aux mensonges de l'UI.", VIEW_W / 2, 250);
+    ctx.font = "bold 22px 'Courier New', monospace";
+    ctx.fillText("Morts totales : " + deaths, VIEW_W / 2, 310);
+    // "Rejouer" button (clickable hitbox = REPLAY_BTN)
+    const b = REPLAY_BTN;
+    ctx.fillStyle = "#3aa655";
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.strokeStyle = "#1f5e30";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 18px 'Courier New', monospace";
+    ctx.fillText("Rejouer", VIEW_W / 2, b.y + b.h / 2 + 6);
+    ctx.fillStyle = "#888";
+    ctx.font = "13px 'Courier New', monospace";
+    ctx.fillText("(ou touche ENTRÉE)", VIEW_W / 2, b.y + b.h + 24);
+    ctx.textAlign = "left";
+  }
+
+  function render() {
+    // Screen shake offset
+    let ox = 0, oy = 0;
+    if (shakeTimer > 0 && !reduceEffects) {
+      ox = (Math.random() - 0.5) * 8;
+      oy = (Math.random() - 0.5) * 8;
+    }
+    ctx.setTransform(1, 0, 0, 1, ox, oy);
+
+    // Background
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(-10, -10, VIEW_W + 20, VIEW_H + 20);
+
+    if (state === "WON") {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      drawWonScreen();
+      return;
+    }
+
+    // Spikes first (so the N5 fake floor can hide them).
+    for (let i = 0; i < level.spikes.length; i++) drawSpikes(level.spikes[i]);
+
+    // Solid platforms
+    for (let i = 0; i < level.platforms.length; i++) {
+      if (level.platforms[i].solid) drawPlatform(level.platforms[i]);
+    }
+
+    // Background decorations
+    for (let i = 0; i < level.decorations.length; i++) {
+      if (!level.decorations[i].foreground) drawDecoration(level.decorations[i]);
+    }
+
+    // Trap UI buttons
+    for (let i = 0; i < level.ui.length; i++) {
+      if (level.ui[i].type === "button") drawButton(level.ui[i]);
+    }
+
+    // Goal then player
+    drawGoal(level.goal);
+    drawPlayer();
+    drawParticles();
+
+    // Foreground decorations (the N5 illusory wall sits in front of the player)
+    for (let i = 0; i < level.decorations.length; i++) {
+      if (level.decorations[i].foreground) drawDecoration(level.decorations[i]);
+    }
+
+    // Modal popup on top of the world
+    if (popupOpen && level.special.popup) drawPopup(level.special.popup);
+
+    // HUD / hints / taunt (unaffected by shake)
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    drawHud();
+    drawHint();
+    drawTaunt();
+
+    // Death flash overlay
+    if (flashTimer > 0 && !reduceEffects) {
+      ctx.save();
+      ctx.globalAlpha = (flashTimer / flashDur) * 0.5;
+      ctx.fillStyle = flashColor;
+      ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.restore();
+    }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Main loop (fixed timestep accumulator)
+   * ------------------------------------------------------------------ */
+  let lastTime = performance.now();
+  let acc = 0;
+  function frame(now) {
+    let delta = now - lastTime;
+    lastTime = now;
+    if (delta > 200) delta = 200; // avoid spiral of death after tab switches
+    acc += delta;
+    while (acc >= FIXED_DT) {
+      update();
+      acc -= FIXED_DT;
+    }
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  // Boot
+  enterLevel(0);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

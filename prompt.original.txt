@@ -1,0 +1,52 @@
+Rôle : Tu es un développeur de jeux vidéo expert spécialisé dans les prototypes rapides en HTML5 Canvas / JavaScript Vanilla.
+
+Objectif : Crée un jeu de plateforme 2D complet en un seul fichier (index.html) intégrant le HTML, le CSS et le JavaScript. Le jeu s'inspire du style "Troll Game" à la "Level Devil". Le gameplay doit être fluide, injuste, frustrant mais drôle, avec une réapparition instantanée après la mort.
+
+---
+
+### 1. MÉCANIQUES DE BASE & PHYSIQUE
+- Joueur : Un carré bleu (taille : 30x30px).
+- Objectif : Une étoile ou un carré jaune (taille : 30x30px). Toucher l'objectif passe au niveau suivant.
+- Obstacles : Des blocs noirs pour le sol/plateformes, des pics rouges au sol (touche = mort instantanée).
+- Contrôles : Flèches directionnelles (Gauche/Droite) ou Q/D pour se déplacer, Barre Espace ou Flèche Haut pour sauter.
+- Physique : Intègre une gravité simple, une vitesse maximale et des collisions basiques (AABB) avec le sol et les plateformes.
+- Cycle de mort : Si le joueur meurt, il réapparaît instantanément au point de départ du niveau actuel. Un compteur de morts doit être affiché discrètement en haut de l'écran.
+
+---
+
+### 2. DESIGN DES 5 NIVEAUX "TROLL"
+
+Le jeu est découpé en 5 niveaux courts. Chaque niveau introduit un "troll" basé sur l'interface ou une fausse règle.
+
+#### Niveau 1 : Le Faux Chargement
+- Description : Le niveau commence avec le joueur bloqué à gauche. Une fausse barre de chargement bloquée à "99%" barre la route, avec un gros bouton textuel "PASSER LE CHARGEMENT".
+- Le Piège : Si le joueur clique sur le bouton ou saute dessus, il meurt instantanément (le bouton se transforme en pics).
+- La Solution : La barre de chargement et le bouton n'ont pas de collision réelle par le bas. Le joueur doit simplement marcher à travers le texte "99%" pour atteindre l'objectif à droite.
+
+#### Niveau 2 : Le Panneau Menteur
+- Description : Un niveau de plateforme simple avec un grand trou rempli de pics au milieu. Juste avant le trou, un panneau textuel affiche : "ATTENTION : Commandes inversées !".
+- Le Piège : Le panneau ment. Les commandes restent parfaitement normales. Le piège est psychologique : si le joueur appuie sur la touche inverse par panique, il court droit dans le trou.
+- La Solution : Ignorer le panneau, courir et sauter normalement par-dessus le trou.
+
+#### Niveau 3 : L'Étoile Fuyarde
+- Description : Une ligne droite sans obstacle. L'objectif (l'étoile) est visible à droite.
+- Le Piège : Dès que le joueur s'approche à moins de 150px de l'étoile, celle-ci s'éloigne à toute vitesse vers la droite, hors de l'écran, rendant le niveau impossible à finir en courant.
+- La Solution : Le joueur doit faire mine de reculer (aller vers la gauche). Par effet miroir, l'étoile va alors revenir vers la gauche et "foncer" sur le joueur pour valider le niveau.
+
+#### Niveau 4 : La Fausse Pop-up
+- Description : Dès que le niveau commence, une fausse fenêtre pop-up de style "Windows 98 / Erreur 404" apparaît au milieu du Canvas, cachant la moitié du niveau. Elle possède une croix rouge "X" en haut à droite et un bouton "Accepter l'arnaque" en bas.
+- Le Piège : Cliquer sur la croix rouge "X" (ou sauter dessus) déclenche un marteau invisible qui écrase le joueur.
+- La Solution : Le joueur doit utiliser sa souris pour cliquer sur le bouton "Accepter l'arnaque". La pop-up disparaît, révélant le chemin sûr vers la sortie.
+
+#### Niveau 5 : L'Illusion d'Optique
+- Description : Le niveau présente un mur noir vertical immense qui semble bloquer complètement le passage vers l'étoile. Devant le mur, le sol a l'air normal.
+- Le Piège : Le sol visible juste devant le mur est en fait un faux sol (une illusion), si le joueur marche dessus, il tombe dans un gouffre invisible rempli de pics.
+- La Solution : Le grand mur vertical noir est en fait une illusion au premier plan, il n'a pas de collision. Le joueur doit sauter *par-dessus* la première zone de sol suspecte, puis traverser le mur noir comme s'il n'existait pas.
+
+---
+
+### 3. EXIGENCES TECHNIQUES & VISUELLES
+- Rends le rendu visuel propre (style rétro/minimaliste) en utilisant le contexte 2D de Canvas.
+- Structure le code JS proprement avec une machine d'état simple pour les niveaux (`currentLevel`).
+- Ajoute un bouton "Reset" global au cas où, et assure-toi que le focus du clavier soit bien sur le Canvas dès le chargement.
+- Tout le code doit être fonctionnel, sans placeholders ou commentaires "à implémenter plus tard". Donne-moi le code complet.
